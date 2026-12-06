@@ -77,6 +77,15 @@ pct enter 110     # then: export TALOSCONFIG=~/.talos/homelab.yaml; talosctl hea
 - **CNI:** Cilium (no kube-proxy replacement) is installed by OpenTofu because nodes are
   NotReady without one. It also enforces the repo's NetworkPolicies.
 
+## OpenBao auto-unseal
+
+OpenBao uses a static seal so it unseals itself after every restart. The 32-byte key is
+created by the runner on its first reconcile at `/etc/homelab/openbao-seal.key` (mode 600),
+never printed and never in Git. Each reconcile applies it to the cluster as Secret
+`openbao/openbao-seal-key`, which the chart mounts (`kubernetes/apps/infrastructure/openbao`).
+The runner never overwrites an existing key. **Keep an offline copy**: the key is inside the
+runner's backups, and losing it makes every OpenBao secret unreadable.
+
 ## Branch
 
 The runner follows `main` by default (`HOMELAB_BRANCH` in `/etc/homelab/env`). ArgoCD's

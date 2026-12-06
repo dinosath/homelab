@@ -5,7 +5,7 @@
 #   1. fast-forward the checkout to origin/$HOMELAB_BRANCH
 #   2. tofu plan; apply it unless it would destroy/replace something
 #      (touch /etc/homelab/allow-destroy to allow ONE such apply; the flag is consumed)
-#   3. refresh kubeconfig/talosconfig; bootstrap ArgoCD if the cluster has none yet
+#   3. refresh kubeconfig/talosconfig; create OpenBao's seal key + Secret; bootstrap ArgoCD if the cluster has none yet
 #
 # ArgoCD then reconciles everything inside the cluster from the same repo.
 set -euo pipefail
@@ -50,6 +50,19 @@ esac
 cd ..
 
 mise run kubeconfig >/dev/null
+
+# OpenBao's auto-unseal key (static seal). Generated once on the runner, never printed,
+# never in Git, and never overwritten: replacing it would make every secret in OpenBao
+# unreadable, so keep an offline copy. The Secret is re-applied from the file each run.
+SEAL_KEY="${HOMELAB_SEAL_KEY_FILE:-/etc/homelab/openbao-seal.key}"
+if [ ! -e "$SEAL_KEY" ]; then
+  (umask 077; openssl rand -out "$SEAL_KEY" 32)
+  log "created $SEAL_KEY (keep an offline copy; it cannot be recovered)"
+fi
+[ "$(stat -c %s "$SEAL_KEY")" = 32 ] || { log "$SEAL_KEY must be exactly 32 bytes"; exit 1; }
+kubectl create namespace openbao --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1
+kubectl -n openbao create secret generic openbao-seal-key --from-file=key="$SEAL_KEY" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 if ! kubectl get namespace argocd >/dev/null 2>&1; then
   # The Applications in kubernetes/apps track `main`; bootstrapping from another
   # branch would deploy a different tree than the one just applied.
