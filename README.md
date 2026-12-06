@@ -164,7 +164,10 @@ The UI is at `https://192.168.1.161:8200` (certificate from the private CA above
 
 ### Remote access over NetBird
 
-`terraform/netbird/` makes OpenBao reachable from your own NetBird devices only (no public URL):
+`terraform/netbird/` gives OpenBao two ways in. The first is a URL,
+**`https://vault.deskminix300.homelab.nb.dinosath.dev`**, served by the NetBird reverse proxy: the
+name is public, but NetBird SSO is required and only users in the `openbao-users` group pass (then
+OpenBao's own login). The second is direct access from your NetBird devices:
 a Network with `192.168.1.161/32`, the Proxmox host as routing peer, and a policy that lets the
 `openbao-users` group reach TCP 8200. The runner applies it once it has a NetBird API token:
 
@@ -174,7 +177,10 @@ a Network with `192.168.1.161/32`, the Proxmox host as routing peer, and a polic
    read -rsp "NetBird token: " t; echo; echo "TF_VAR_netbird_token=$t" >> /etc/homelab/env; unset t
    ```
 3. Wait for the next reconcile (10 minutes) or run `mise run reconcile`.
-4. In the dashboard, add your devices to the `openbao-users` group.
+4. In the dashboard, add your **user** (for the URL) and your devices (for direct access) to the
+   `openbao-users` group.
+
+The custom domain must already be set up and validated in your NetBird account.
 
 Then open `https://192.168.1.161:8200`. Trust the CA from `/etc/homelab/openbao-tls/ca.crt` to
 avoid the certificate warning.

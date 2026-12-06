@@ -20,3 +20,9 @@ variable "openbao_ip" {
   type    = string
   default = "192.168.1.161"
 }
+
+variable "vault_domain" {
+  description = "Public name of the OpenBao reverse-proxy service (on a custom domain of your NetBird account)"
+  type        = string
+  default     = "vault.deskminix300.homelab.nb.dinosath.dev"
+}
