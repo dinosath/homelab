@@ -1,0 +1,24 @@
+longhorn:
+  preUpgradeChecker:
+    jobEnabled: false
+  defaultSettings:
+    # Talos mounts the workers' second disk here (terraform/talos.tf UserVolumeConfig)
+    defaultDataPath: /var/mnt/longhorn
+    defaultReplicaCount: 2
+    storageMinimalAvailablePercentage: 15
+    replicaAutoBalance: best-effort
+
+  persistence:
+    defaultClass: true
+    defaultClassReplicaCount: 2
+
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    host: longhorn.homelab.local
+    tls: true
+    tlsSecret: longhorn-tls
+    annotations:
+      cert-manager.io/cluster-issuer: homelab-ca
+      # Login from the ingress-auth app (the UI can delete volumes)
+      traefik.ingress.kubernetes.io/router.middlewares: longhorn-system-basic-auth@kubernetescrd

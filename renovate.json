@@ -1,0 +1,84 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/kubernetes/apps/.+/templates/.+\\.yaml$/"
+    ]
+  },
+  "packageRules": [
+    {
+      "description": "Wait for a release to settle before proposing it",
+      "matchPackageNames": [
+        "*"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "One PR for everything that changes in the monitoring stack",
+      "matchFileNames": [
+        "kubernetes/apps/infrastructure/prometheus-stack/**"
+      ],
+      "groupName": "kube-prometheus-stack"
+    },
+    {
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "labels": [
+        "major-update"
+      ]
+    },
+    {
+      "description": "Signal adapter image and the CI image its tests run in: one PR, same tag",
+      "matchDepNames": [
+        "python"
+      ],
+      "matchFileNames": [
+        ".github/workflows/validate.yml",
+        "kubernetes/apps/infrastructure/alerting/templates/signal-adapter.yaml"
+      ],
+      "groupName": "signal-adapter python image"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "python image the Signal adapter tests run in (docker run in validate.yml)",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/validate\\.yml$/"
+      ],
+      "matchStrings": [
+        "\\s(?<depName>python):(?<currentValue>\\d+\\.\\d+\\.\\d+-slim-[a-z]+)\\s"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Talos version pinned in terraform/variables.tf",
+      "managerFilePatterns": [
+        "/^terraform/variables\\.tf$/"
+      ],
+      "matchStrings": [
+        "variable \"talos_version\" \\{[^}]*default\\s*=\\s*\"(?<currentValue>v[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "siderolabs/talos"
+    },
+    {
+      "customType": "regex",
+      "description": "Cilium chart version pinned in terraform/variables.tf",
+      "managerFilePatterns": [
+        "/^terraform/variables\\.tf$/"
+      ],
+      "matchStrings": [
+        "variable \"cilium_version\" \\{[^}]*default\\s*=\\s*\"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "helm",
+      "registryUrlTemplate": "https://helm.cilium.io",
+      "depNameTemplate": "cilium"
+    }
+  ]
+}
