@@ -77,7 +77,9 @@ pct enter 110     # then: export TALOSCONFIG=~/.talos/homelab.yaml; talosctl hea
 - **CNI:** Cilium (no kube-proxy replacement) is installed by OpenTofu because nodes are
   NotReady without one. It also enforces the repo's NetworkPolicies.
 
-## First push
+## Branch
 
-Until this branch is merged to `main` on GitHub, the runner's timer must stay disabled
-(it would pull the old tree) and `mise run gitops` must not run: ArgoCD tracks `main`.
+The runner follows `main` by default (`HOMELAB_BRANCH` in `/etc/homelab/env`). ArgoCD's
+Applications also track `main`, so the first reconcile from `main` installs ArgoCD. Set
+`HOMELAB_BRANCH` to another branch to test changes: the runner then applies infrastructure
+from that branch but skips the ArgoCD bootstrap.
