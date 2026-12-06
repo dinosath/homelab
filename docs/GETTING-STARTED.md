@@ -105,8 +105,7 @@ This runs four phases in order:
    way, run `ssh-keygen -R <ip> -f ansible/known_hosts` before the next `k3s-install`.
    k3s's own Traefik and ServiceLB are disabled (ArgoCD runs Traefik; MetalLB hands out IPs).
 3. **gitops** — ArgoCD installs, picks up app-of-apps, deploys all charts in sync waves. Each wave waits
-   until the previous one is Healthy. On a fresh cluster ArgoCD stops at OpenBao (wave 4) until you
-   initialize and unseal it in Step 6 (`mise run vault-init`, then `mise run vault-unseal`).
+   until the previous one is Healthy. Apps that need secrets stay Degraded until you add them in Step 6.
 4. **configure** — Ansible hardens the Proxmox host
 
 ### Migrating a cluster that still runs k3s's bundled Traefik
@@ -151,38 +150,13 @@ kubectl get svc -n traefik
 #   192.168.1.200  adguard.homelab.local
 ```
 
-## Step 6: Bootstrap OpenBao (Secrets Manager)
+## Step 6: Store secrets in OpenBao
 
-After `mise run gitops`, OpenBao deploys but needs a one-time initialization:
-
-```bash
-# Initialize — prints 3 unseal keys + root token. Save all to password manager.
-mise run vault-init
-
-# Unseal (enter 2 of the 3 unseal keys when prompted)
-mise run vault-unseal
-
-# Configure Kubernetes auth + ESO policy
-mise run vault-setup
-# (prompts for root token)
-```
-
-On a fresh cluster ArgoCD waits at wave 4. OpenBao is expected to report Progressing until it is
-initialized and unsealed. After `mise run vault-unseal`, External Secrets (wave 5) syncs on its own.
-You don't need a manual sync. In the lab, app-of-apps kept its sync running and resumed once the
-wave it waited on turned Healthy.
-
-Waves 6 to 10 finish only after `mise run vault-setup` and the `bao kv put` commands below.
-Until `secret/grafana` exists, Grafana keeps prometheus-stack (wave 6) Progressing. That is expected
-to hold Seafile (wave 10) for up to about 10 minutes, until Grafana's Deployment turns Degraded.
-
-Then write secrets into OpenBao:
+OpenBao runs in its own LXC and the GitOps runner initialises, unseals and configures it (see
+the README, "OpenBao: backup and restore"). You only add secrets: on the runner, run
+`mise run vault-shell`, then `bao login` with the root token from `/etc/homelab/openbao-init.json`.
 
 ```bash
-kubectl port-forward -n openbao svc/openbao 8200:8200 &
-export VAULT_ADDR=http://127.0.0.1:8200
-export VAULT_TOKEN=<root-token>
-
 # Tailscale OAuth credentials (from Step 7 below)
 bao kv put secret/tailscale client_id=YOUR_ID client_secret=YOUR_SECRET
 
@@ -348,10 +322,7 @@ If a new Grafana pod sits in `ContainerCreating` with a `Multi-Attach` error, it
 is still attached to the old pod on another node. Delete the old pod to let it move:
 `kubectl -n monitoring delete pod <old-grafana-pod>`.
 
-> **Note:** OpenBao must be re-unsealed after every pod restart (2 of 3 keys). Run `mise run vault-unseal` when the pod restarts.
-> A sealed OpenBao doesn't block later commits to apps that already synced, or new apps in a sync
-> that doesn't include OpenBao. It holds waves 5 and later only when the same app-of-apps sync also
-> applies OpenBao.
+> **Note:** OpenBao unseals itself after restarts (static seal); there is nothing to run.
 
 ### If app-of-apps looks stuck
 

@@ -25,6 +25,7 @@ Everything below is driven from this repo. Two reconcilers, one source of truth:
 | What | ID | IP |
 |------|----|----|
 | gitops-runner (LXC) | 110 | 192.168.1.160 |
+| openbao (LXC) | 111 | 192.168.1.161 |
 | talos-cp-1 | 120 | 192.168.1.171 (Kubernetes API) |
 | talos-worker-1/2 | 121/122 | 192.168.1.172/.173 |
 | agent-1/2 | 130/131 | 192.168.1.181/.182 (user `debian`) |
@@ -77,23 +78,14 @@ pct enter 110     # then: export TALOSCONFIG=~/.talos/homelab.yaml; talosctl hea
 - **CNI:** Cilium (no kube-proxy replacement) is installed by OpenTofu because nodes are
   NotReady without one. It also enforces the repo's NetworkPolicies.
 
-## OpenBao auto-unseal
+## OpenBao
 
-OpenBao uses a static seal so it unseals itself after every restart. The 32-byte key is
-created by the runner on its first reconcile at `/etc/homelab/openbao-seal.key` (mode 600),
-never printed and never in Git. Each reconcile applies it to the cluster as Secret
-`openbao/openbao-seal-key`, which the chart mounts (`kubernetes/apps/infrastructure/openbao`).
-The runner never overwrites an existing key. **Keep an offline copy**: the key is inside the
-runner's backups, and losing it makes every OpenBao secret unreadable.
-
-### Initialisation
-
-The first reconcile after OpenBao is up runs `bootstrap/openbao-init.sh`: `bao operator init`
-(3 recovery shares, threshold 2), then kv v2 at `secret/`, Kubernetes auth and the External
-Secrets policy and role. The recovery keys and root token go straight into
-`/etc/homelab/openbao-init.json` (mode 600) and are never printed. Copy that file to a
-password manager, then store app secrets with `bao kv put secret/<app> ...` (root token from
-the file). The script is idempotent and refuses to overwrite an existing init file.
+Its own LXC (CT 111, 192.168.1.161) with its own OpenTofu state (`terraform/openbao/`,
+`prevent_destroy`), so `mise run rebuild` never touches it. Each reconcile runs
+`bootstrap/openbao.sh`: pinned package, TLS from a CA kept on the runner, static-seal
+auto-unseal, one-time `operator init` into `/etc/homelab/openbao-init.json`, and Kubernetes
+auth for the current cluster. External Secrets reaches it at `https://192.168.1.161:8200`.
+Backup and restore: README, "OpenBao: backup and restore".
 
 ## Branch
 

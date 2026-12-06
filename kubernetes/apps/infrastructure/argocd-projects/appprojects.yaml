@@ -25,7 +25,6 @@ spec:
     - { server: https://kubernetes.default.svc, namespace: longhorn-system }
     - { server: https://kubernetes.default.svc, namespace: metallb-system }
     - { server: https://kubernetes.default.svc, namespace: monitoring }
-    - { server: https://kubernetes.default.svc, namespace: openbao }
     - { server: https://kubernetes.default.svc, namespace: tailscale }
     - { server: https://kubernetes.default.svc, namespace: traefik }
   clusterResourceWhitelist:

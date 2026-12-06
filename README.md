@@ -24,7 +24,7 @@ Infrastructure-as-code managed homelab. Single mini PC today, multi-node tomorro
 │    cert-manager     │                                       │
 │    Longhorn         │                                       │
 │    AdGuard Home     │                                       │
-│    OpenBao          │                                       │
+│    (OpenBao: LXC)   │                                       │
 │    Ext. Secrets     │                                       │
 │    Prometheus +     │                                       │
 │      Grafana        │                                       │
@@ -49,6 +49,7 @@ Infrastructure-as-code managed homelab. Single mini PC today, multi-node tomorro
 | talos-worker-2 | 4   | 8 GB  | 60 GB  | K8s worker + Longhorn |
 | agent-1, agent-2 | 4 each | 8 GB each | 60 GB each | Debian 13 agent VMs |
 | gitops-runner (LXC) | 2 | 2 GB | 16 GB | Reconciles Proxmox from Git |
+| openbao (LXC) | 1 | 1 GB | 8 GB | Secrets store |
 
 **Start with [docs/TALOS-GITOPS.md](docs/TALOS-GITOPS.md)**: the runner, the reconcile loop and
 the bootstrap steps. Parts of the older docs below still describe the k3s/Ubuntu layout.
@@ -85,7 +86,6 @@ homelab/
 │       │   ├── longhorn/
 │       │   ├── prometheus-stack/
 │       │   ├── adguard-home/
-│       │   ├── openbao/
 │       │   ├── external-secrets/
 │       │   ├── tailscale/
 │       │   └── ingress-auth/  ← shared login for admin UIs
@@ -118,7 +118,7 @@ mise run gitops         # Phase 3: install ArgoCD, app-of-apps and the ArgoCD In
 mise run configure      # Phase 4: configure the Proxmox host
 ```
 
-Then bootstrap OpenBao and store app secrets ([GETTING-STARTED.md](docs/GETTING-STARTED.md) Step 6).
+Then store app secrets in OpenBao (see "OpenBao: backup and restore" below).
 
 Or run everything at once:
 
@@ -138,109 +138,66 @@ your own templates (Ingress, Secrets, ConfigMaps) alongside the upstream chart.
 
 See [docs/WRAPPER-CHARTS.md](docs/WRAPPER-CHARTS.md) for a full explanation.
 
-## Backing up and restoring OpenBao
+## OpenBao: backup and restore
 
-OpenBao needs **three things**. The key and init file alone restore nothing: your secrets are in
-the data volume, and **nothing backs that up automatically**.
+OpenBao runs **outside the cluster**, in its own LXC (**CT 111**, `192.168.1.161`), so rebuilding
+the Talos cluster doesn't touch your secrets. The GitOps runner installs and configures it
+(`terraform/openbao/`, `bootstrap/openbao.sh`); it unseals itself after every restart.
 
-| What | Where | Why |
-|---|---|---|
-| Data | PVC `openbao/data-openbao-0` (Longhorn) | the secrets, encrypted |
-| Seal key | runner: `/etc/homelab/openbao-seal.key` | decrypts the data (auto-unseal) |
-| Init file | runner: `/etc/homelab/openbao-init.json` | recovery keys and root token |
+| What | Where |
+|---|---|
+| Data (encrypted) | CT 111: `/var/lib/openbao/data` |
+| Seal key | runner `/etc/homelab/openbao-seal.key`, copied to CT 111 `/etc/openbao/seal.key` |
+| Recovery keys + root token | runner `/etc/homelab/openbao-init.json` |
+| TLS CA | runner `/etc/homelab/openbao-tls/` |
 
-All commands below run **inside the runner** (Proxmox shell: `pct enter 110`), after:
+**Adding secrets** (from the runner, `pct enter 110`):
 
 ```bash
-cd /opt/homelab
-export PATH=/root/.local/bin:$PATH MISE_DISABLE_TOOLS=ansible,pipx
-k() { mise exec -- kubectl "$@"; }
+cat /etc/homelab/openbao-init.json   # root token
+cd /opt/homelab && /root/.local/bin/mise run vault-shell
+bao login                            # paste the token
+bao kv put secret/grafana admin_user=admin admin_password=...
 ```
+
+The UI is at `https://192.168.1.161:8200` (certificate from the private CA above).
 
 ### Back up
 
-Do this after adding or changing secrets. Keep the three files **off this machine**, and keep the
-seal key apart from the data archive (together they open everything).
+On the **Proxmox host**. Nothing does this automatically.
 
 ```bash
-(umask 077; k -n openbao exec openbao-0 -- \
-  tar -C /openbao/data --exclude=./lost+found -czf - . > /root/openbao-data-$(date +%F).tgz)
-base64 /etc/homelab/openbao-seal.key      # store in your password manager
-cat /etc/homelab/openbao-init.json        # store in your password manager
+vzdump 111 --mode snapshot --compress zstd --storage local   # OpenBao: data and seal key
+vzdump 110 --mode snapshot --compress zstd --storage local   # runner: keys, init file, state
 ```
 
-The archive is a copy of a live file store: don't write secrets while it runs.
+A backup of CT 111 holds the data **and** the key that opens it: protect it like the secrets
+themselves. Copy backups off this machine, and keep the seal key and init file in a password
+manager (`base64 /etc/homelab/openbao-seal.key` on the runner).
 
 ### Restore
 
-Which case are you in?
-
-- **A pod or node restarted:** nothing to do, it unseals itself.
-- **The runner was lost:** restore CT 110 from a Proxmox backup. If you build a new one, put the
-  seal key back **before its first reconcile**, or it generates a different key and replaces the
-  cluster's Secret (the new runner also has no OpenTofu state for the existing VMs):
+- **CT or pod restarted:** nothing to do.
+- **Cluster rebuilt or lost:** nothing to restore. The next reconcile re-wires Kubernetes auth for
+  the new cluster (needs the root token in `openbao-init.json`).
+- **OpenBao LXC lost, you have its backup** (Proxmox host):
+  ```bash
+  pct restore 111 /var/lib/vz/dump/vzdump-lxc-111-<date>.tar.zst --storage local-lvm
+  pct start 111
+  ```
+  If CT 111 still exists but is broken, `pct stop 111 && pct destroy 111` first.
+- **Runner lost:** restore CT 110 from its backup. If you build a new one instead, put the seal
+  key and init file back in `/etc/homelab/` **before the first reconcile**:
   ```bash
   mkdir -p /etc/homelab
   (umask 077; echo '<base64 seal key>' | base64 -d > /etc/homelab/openbao-seal.key)
   ```
-- **The cluster or the data volume was lost** (for example `mise run rebuild`): follow the steps
-  below with your data archive.
+  The runner refuses to replace the key of an OpenBao that holds data. A new runner also has no
+  OpenTofu state, so import or restore that before letting it apply.
+- **No backup of the data:** the secrets are gone. Remove CT 111 and `terraform/openbao/terraform.tfstate`
+  on the runner, move `openbao-init.json` aside, and run `mise run reconcile` for an empty OpenBao.
 
-1. Stop the reconcile timer, and check the seal key on the runner is the one the archive was made with:
-   ```bash
-   systemctl stop homelab-reconcile.timer
-   base64 /etc/homelab/openbao-seal.key      # compare with your saved copy
-   ```
-2. Wait until ArgoCD has created OpenBao (`k -n openbao get pvc data-openbao-0`), then pause
-   auto-sync so it doesn't scale OpenBao back up, and stop it:
-   ```bash
-   k -n argocd patch application app-of-apps --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
-   k -n argocd patch application openbao     --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}'
-   k -n openbao scale statefulset openbao --replicas=0
-   k -n openbao wait --for=delete pod/openbao-0 --timeout=120s
-   ```
-3. Unpack the archive into the volume with a temporary pod. This **replaces** what is there:
-   ```bash
-   cat <<'EOF' | k apply -f -
-   apiVersion: v1
-   kind: Pod
-   metadata: {name: openbao-restore, namespace: openbao}
-   spec:
-     restartPolicy: Never
-     securityContext: {runAsUser: 100, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true}
-     containers:
-       - name: restore
-         image: quay.io/openbao/openbao:2.5.5   # same version as the StatefulSet
-         command: ["sleep", "900"]
-         volumeMounts: [{name: data, mountPath: /openbao/data}]
-     volumes:
-       - name: data
-         persistentVolumeClaim: {claimName: data-openbao-0}
-   EOF
-   k -n openbao wait --for=condition=Ready pod/openbao-restore --timeout=120s
-   k -n openbao exec openbao-restore -- sh -c 'rm -rf /openbao/data/auth /openbao/data/core /openbao/data/logical /openbao/data/sys'
-   k -n openbao exec -i openbao-restore -- tar -C /openbao/data -xzf - < /root/openbao-data-YYYY-MM-DD.tgz
-   k -n openbao delete pod openbao-restore
-   ```
-4. Start OpenBao, turn auto-sync and the timer back on:
-   ```bash
-   k -n openbao scale statefulset openbao --replicas=1
-   mise run sync                              # restores app-of-apps, which restores openbao
-   systemctl start homelab-reconcile.timer
-   ```
-5. Check: `Initialized true`, `Sealed false`, then `k get externalsecrets -A`.
-   ```bash
-   k -n openbao exec openbao-0 -- env VAULT_ADDR=http://127.0.0.1:8200 bao status
-   ```
-6. Put the init file that belongs to this data back at `/etc/homelab/openbao-init.json` (a rebuilt
-   cluster does not create a new one), and `touch /etc/homelab/openbao-setup.done`.
-
-**No data archive?** The secrets are gone. To start over with an empty OpenBao, move the old
-`openbao-init.json` aside, delete `/etc/homelab/openbao-setup.done`, and run `mise run reconcile`:
-it initialises a new instance (new recovery keys and root token), then re-add your secrets.
-
-*Tested:* a backup made this way, restored into a scratch pod with the same seal key, came up
-initialised and unsealed. The in-place steps 2–4 have not been rehearsed on the live volume.
+Check afterwards: `bao status` (in `vault-shell`) shows `Initialized true`, `Sealed false`.
 
 ## Design Principles
 

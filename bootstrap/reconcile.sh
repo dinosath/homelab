@@ -5,7 +5,7 @@
 #   1. fast-forward the checkout to origin/$HOMELAB_BRANCH
 #   2. tofu plan; apply it unless it would destroy/replace something
 #      (touch /etc/homelab/allow-destroy to allow ONE such apply; the flag is consumed)
-#   3. refresh kubeconfig/talosconfig; create OpenBao's seal key + Secret; bootstrap ArgoCD if the cluster has none yet
+#   3. refresh kubeconfig/talosconfig; apply and configure the OpenBao LXC; bootstrap ArgoCD if the cluster has none yet
 #
 # ArgoCD then reconciles everything inside the cluster from the same repo.
 set -euo pipefail
@@ -55,22 +55,21 @@ main() {
 
   mise run kubeconfig >/dev/null
 
-  # OpenBao's auto-unseal key (static seal). Generated once on the runner, never printed,
-  # never in Git, and never overwritten: replacing it would make every secret in OpenBao
-  # unreadable, so keep an offline copy. The Secret is re-applied from the file each run.
-  SEAL_KEY="${HOMELAB_SEAL_KEY_FILE:-/etc/homelab/openbao-seal.key}"
-  if [ ! -e "$SEAL_KEY" ]; then
-    (umask 077; openssl rand -out "$SEAL_KEY" 32)
-    log "created $SEAL_KEY (keep an offline copy; it cannot be recovered)"
-  fi
-  [ "$(stat -c %s "$SEAL_KEY")" = 32 ] || { log "$SEAL_KEY must be exactly 32 bytes"; exit 1; }
-  kubectl create namespace openbao --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1
-  kubectl -n openbao create secret generic openbao-seal-key --from-file=key="$SEAL_KEY" \
-    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  # Initialise OpenBao once (output goes to a root-only file, never printed).
-  if kubectl get namespace argocd >/dev/null 2>&1; then
-    bootstrap/openbao-init.sh || log "openbao-init failed (see above); will retry next run"
-  fi
+  # OpenBao lives in its own LXC with its own OpenTofu state (never destroyed with the cluster).
+  tofu -chdir=terraform/openbao init -input=false >/dev/null
+  rc=0
+  tofu -chdir=terraform/openbao plan -input=false -detailed-exitcode -out=tfplan >terraform/openbao/plan.log 2>&1 || rc=$?
+  case "$rc" in
+    0) ;;
+    2) if tofu -chdir=terraform/openbao show -json tfplan | grep -Eq '"actions":\[[^]]*"delete"'; then
+         log "REFUSING: the OpenBao plan destroys or replaces its LXC; see terraform/openbao/plan.log"
+         exit 2
+       fi
+       tofu -chdir=terraform/openbao apply -input=false tfplan ;;
+    *) cat terraform/openbao/plan.log; log "OpenBao tofu plan failed"; exit 1 ;;
+  esac
+  rm -f terraform/openbao/tfplan
+  bootstrap/openbao.sh || log "openbao setup failed (see above); will retry next run"
 
   if ! kubectl get namespace argocd >/dev/null 2>&1; then
     # The Applications in kubernetes/apps track `main`; bootstrapping from another
