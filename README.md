@@ -162,6 +162,23 @@ bao kv put secret/grafana admin_user=admin admin_password=...
 
 The UI is at `https://192.168.1.161:8200` (certificate from the private CA above).
 
+### Remote access over NetBird
+
+`terraform/netbird/` makes OpenBao reachable from your own NetBird devices only (no public URL):
+a Network with `192.168.1.161/32`, the Proxmox host as routing peer, and a policy that lets the
+`openbao-users` group reach TCP 8200. The runner applies it once it has a NetBird API token:
+
+1. NetBird dashboard: create a service user (admin role) and an access token for it.
+2. On the runner (`pct enter 110`), store it without it reaching shell history:
+   ```bash
+   read -rsp "NetBird token: " t; echo; echo "TF_VAR_netbird_token=$t" >> /etc/homelab/env; unset t
+   ```
+3. Wait for the next reconcile (10 minutes) or run `mise run reconcile`.
+4. In the dashboard, add your devices to the `openbao-users` group.
+
+Then open `https://192.168.1.161:8200`. Trust the CA from `/etc/homelab/openbao-tls/ca.crt` to
+avoid the certificate warning.
+
 ### Back up
 
 On the **Proxmox host**. Nothing does this automatically.

@@ -1,0 +1,22 @@
+variable "netbird_token" {
+  description = "NetBird API token (service user). Runner env only, never Git."
+  type        = string
+  sensitive   = true
+}
+
+variable "netbird_management_url" {
+  description = "NetBird management API; change for a self-hosted management server"
+  type        = string
+  default     = "https://api.netbird.io"
+}
+
+variable "netbird_router_peer" {
+  description = "Name of the NetBird peer that routes to the LAN"
+  type        = string
+  default     = "deskminix300"
+}
+
+variable "openbao_ip" {
+  type    = string
+  default = "192.168.1.161"
+}

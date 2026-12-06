@@ -12,6 +12,22 @@ set -euo pipefail
 # Everything runs inside main(): bash parses a whole function before executing it, so
 # the `git merge` below can replace this very file without confusing the running shell
 # (a plain top-level script is read incrementally and would resume at stale offsets).
+netbird_apply() {
+  local rc=0
+  tofu -chdir=terraform/netbird init -input=false >/dev/null || return 1
+  tofu -chdir=terraform/netbird plan -input=false -detailed-exitcode -out=tfplan >terraform/netbird/plan.log 2>&1 || rc=$?
+  case "$rc" in
+    0) ;;
+    2) if tofu -chdir=terraform/netbird show -json tfplan | grep -Eq '"actions":\[[^]]*"delete"'; then
+         log "REFUSING: the NetBird plan deletes or replaces something; see terraform/netbird/plan.log"
+         return 1
+       fi
+       tofu -chdir=terraform/netbird apply -input=false tfplan || return 1 ;;
+    *) cat terraform/netbird/plan.log; return 1 ;;
+  esac
+  rm -f terraform/netbird/tfplan
+}
+
 main() {
   cd "$(dirname "$0")/.."
 
@@ -70,6 +86,11 @@ main() {
   esac
   rm -f terraform/openbao/tfplan
   bootstrap/openbao.sh || log "openbao setup failed (see above); will retry next run"
+
+  # NetBird access to OpenBao (terraform/netbird): only with a token in the runner's env.
+  if [ -n "${TF_VAR_netbird_token:-}" ]; then
+    netbird_apply || log "NetBird apply failed (see above); will retry next run"
+  fi
 
   if ! kubectl get namespace argocd >/dev/null 2>&1; then
     # The Applications in kubernetes/apps track `main`; bootstrapping from another
