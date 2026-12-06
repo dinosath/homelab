@@ -86,6 +86,15 @@ never printed and never in Git. Each reconcile applies it to the cluster as Secr
 The runner never overwrites an existing key. **Keep an offline copy**: the key is inside the
 runner's backups, and losing it makes every OpenBao secret unreadable.
 
+### Initialisation
+
+The first reconcile after OpenBao is up runs `bootstrap/openbao-init.sh`: `bao operator init`
+(3 recovery shares, threshold 2), then kv v2 at `secret/`, Kubernetes auth and the External
+Secrets policy and role. The recovery keys and root token go straight into
+`/etc/homelab/openbao-init.json` (mode 600) and are never printed. Copy that file to a
+password manager, then store app secrets with `bao kv put secret/<app> ...` (root token from
+the file). The script is idempotent and refuses to overwrite an existing init file.
+
 ## Branch
 
 The runner follows `main` by default (`HOMELAB_BRANCH` in `/etc/homelab/env`). ArgoCD's

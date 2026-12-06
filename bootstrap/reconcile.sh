@@ -67,6 +67,11 @@ main() {
   kubectl create namespace openbao --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1
   kubectl -n openbao create secret generic openbao-seal-key --from-file=key="$SEAL_KEY" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  # Initialise OpenBao once (output goes to a root-only file, never printed).
+  if kubectl get namespace argocd >/dev/null 2>&1; then
+    bootstrap/openbao-init.sh || log "openbao-init failed (see above); will retry next run"
+  fi
+
   if ! kubectl get namespace argocd >/dev/null 2>&1; then
     # The Applications in kubernetes/apps track `main`; bootstrapping from another
     # branch would deploy a different tree than the one just applied.
