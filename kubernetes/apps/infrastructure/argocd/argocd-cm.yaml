@@ -25,3 +25,12 @@ data:
       if obj.status.health.message ~= nil then hs.message = obj.status.health.message end
     end
     return hs
+  # An Ingress is Progressing until a load balancer gives it an address. On a fresh
+  # cluster that address comes from MetalLB/Traefik, which sync in later waves, so the
+  # wave-0 argocd app (it carries its own Ingress) would wait on something that can
+  # only start after it is Healthy. An Ingress without an address is not a failure.
+  resource.customizations.health.networking.k8s.io_Ingress: |
+    hs = {}
+    hs.status = "Healthy"
+    hs.message = ""
+    return hs
