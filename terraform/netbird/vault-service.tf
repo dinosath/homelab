@@ -8,14 +8,14 @@ resource "netbird_reverse_proxy_service" "vault" {
   enabled = true
 
   targets = [{
-    target_id   = netbird_network_resource.openbao.id
-    target_type = "host"
+    target_id   = data.netbird_peer.host.id
+    target_type = "peer"
     protocol    = "https"
     port        = 8200
     enabled     = true
     options = {
       # OpenBao's certificate is signed by the runner's private CA, which the proxy can't be
-      # given. The hop is still TLS, inside the NetBird tunnel and then the LAN.
+      # given. The hop is still TLS, inside the NetBird tunnel and then the host.
       skip_tls_verify = true
     }
   }]

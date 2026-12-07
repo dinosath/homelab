@@ -20,15 +20,10 @@ variable "base_domain" {
   type        = string
 }
 
-variable "netbird_router_peer" {
-  description = "Name of the NetBird peer that routes to the LAN; empty: the Proxmox node name"
+variable "netbird_peer" {
+  description = "NetBird name of the Proxmox host; empty: the Proxmox node name"
   type        = string
   default     = ""
-}
-
-variable "openbao_ip" {
-  type    = string
-  default = "192.168.1.161"
 }
 
 variable "vault_domain" {

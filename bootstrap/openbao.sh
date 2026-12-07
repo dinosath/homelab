@@ -13,18 +13,19 @@ set -euo pipefail
 
 VERSION=2.5.5
 DEB_SHA256=b86386c8c48a442d51979b754d1f3495c607a528dcbf9f697eb2819d5ac7aa3d
-IP="${HOMELAB_OPENBAO_IP:-192.168.1.161}"
+# shellcheck source=bootstrap/lib-openbao.sh
+. "$(dirname "$0")/lib-openbao.sh"
+IP="$OPENBAO_IP"
 K8S_API="${HOMELAB_K8S_API:-https://192.168.1.171:6443}"
 STATE_DIR=/etc/homelab
 SEAL_KEY="$STATE_DIR/openbao-seal.key"
 INIT_FILE="$STATE_DIR/openbao-init.json"
 AUTH_MARKER="$STATE_DIR/openbao-k8s-auth.sha256"
 TLS="$STATE_DIR/openbao-tls"
-SSH_OPTS=(-i /root/.ssh/id_ed25519_homelab -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes)
 
 log() { printf '%s openbao: %s\n' "$(date -Is)" "$*"; }
-ct() { ssh "${SSH_OPTS[@]}" "root@$IP" "$@"; }
-cbao() { ct "BAO_ADDR=https://$IP:8200 BAO_CACERT=/etc/openbao/tls/ca.crt bao $*" </dev/null; }
+ct() { ssh "${CT_SSH[@]}" "root@$IP" "$@"; }
+cbao() { ct "BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt bao $*" </dev/null; }
 
 for _ in $(seq 1 30); do ct true </dev/null 2>/dev/null && break; sleep 4; done
 ct true </dev/null || { log "no SSH to $IP"; exit 1; }
@@ -46,12 +47,14 @@ if [ ! -f "$TLS/ca.key" ]; then
   (umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
     -keyout "$TLS/ca.key" -out "$TLS/ca.crt" -subj "/CN=homelab OpenBao CA" 2>/dev/null)
 fi
-if [ ! -f "$TLS/server.crt" ] || ! openssl x509 -checkend 2592000 -noout -in "$TLS/server.crt" >/dev/null; then
-  log "issuing server certificate for $IP"
+covers() { openssl x509 -noout -checkip "$1" -in "$TLS/server.crt" | grep -q 'does match'; }
+if [ ! -f "$TLS/server.crt" ] || ! openssl x509 -checkend 2592000 -noout -in "$TLS/server.crt" >/dev/null \
+   || ! covers "$IP" || ! covers "$PVE_HOST"; then
+  log "issuing server certificate for $PVE_HOST and $IP"
   (umask 077
    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$TLS/server.key" \
      -out "$TLS/server.csr" -subj "/CN=openbao" 2>/dev/null
-   printf 'subjectAltName=IP:%s,IP:127.0.0.1,DNS:openbao.homelab.local\nextendedKeyUsage=serverAuth\n' "$IP" > "$TLS/ext"
+   printf 'subjectAltName=IP:%s,IP:%s,IP:127.0.0.1,DNS:openbao.homelab.local\nextendedKeyUsage=serverAuth\n' "$PVE_HOST" "$IP" > "$TLS/ext"
    openssl x509 -req -in "$TLS/server.csr" -CA "$TLS/ca.crt" -CAkey "$TLS/ca.key" -CAcreateserial \
      -days 825 -extfile "$TLS/ext" -out "$TLS/server.crt" 2>/dev/null)
 fi
@@ -73,7 +76,7 @@ fi
 config=$(cat <<HCL
 # Managed by bootstrap/openbao.sh
 ui       = true
-api_addr = "https://$IP:8200"
+api_addr = "https://$PVE_HOST:8200"
 
 listener "tcp" {
   address       = "0.0.0.0:8200"
@@ -145,7 +148,7 @@ base64 -d <<<"$k8s_ca" | ct "cat > /etc/openbao/tls/kubernetes-ca.crt && chown o
 jq -r .root_token "$INIT_FILE" | ct "
   set -e
   read -r BAO_TOKEN
-  export BAO_TOKEN BAO_ADDR=https://$IP:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
+  export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
   bao secrets list | grep -q '^secret/' || bao secrets enable -path=secret kv-v2
   bao auth list | grep -q '^kubernetes/' || bao auth enable kubernetes
   bao write auth/kubernetes/config kubernetes_host=$K8S_API \

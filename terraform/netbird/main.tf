@@ -1,7 +1,7 @@
-# Private access to OpenBao over NetBird: a Network with OpenBao's address as its only
-# resource, the Proxmox host as routing peer, and one policy (openbao-users -> TCP 8200).
-# Nothing is published to the internet. Own state; applied by bootstrap/reconcile.sh only
-# when TF_VAR_netbird_token is set in the runner's /etc/homelab/env.
+# Access to OpenBao over NetBird. OpenBao is reached through port 8200 of the Proxmox host,
+# which is already a NetBird peer: no Network or route needed, only a policy
+# (openbao-users -> that peer, TCP 8200). Own state; applied by bootstrap/reconcile.sh once a
+# NetBird token is stored in OpenBao.
 terraform {
   required_version = ">= 1.5.0"
   required_providers {
@@ -24,9 +24,9 @@ provider "netbird" {
   management_url = var.netbird_management_url
 }
 
-# The Proxmox host, already a NetBird peer on the same LAN as OpenBao.
-data "netbird_peer" "router" {
-  name = coalesce(var.netbird_router_peer, var.proxmox_node)
+# The Proxmox host.
+data "netbird_peer" "host" {
+  name = coalesce(var.netbird_peer, var.proxmox_node)
 }
 
 # Add your devices to this group in the NetBird dashboard; Terraform leaves its members alone.
@@ -38,32 +38,11 @@ resource "netbird_group" "openbao_users" {
 }
 
 resource "netbird_group" "openbao_service" {
-  name = "openbao-service"
+  name  = "openbao-service"
+  peers = [data.netbird_peer.host.id]
   lifecycle {
-    ignore_changes = [peers, resources]
+    ignore_changes = [resources]
   }
-}
-
-resource "netbird_network" "homelab" {
-  name        = "homelab-services"
-  description = "Homelab services reachable over NetBird (managed by Terraform)"
-}
-
-resource "netbird_network_resource" "openbao" {
-  network_id  = netbird_network.homelab.id
-  name        = "openbao"
-  description = "OpenBao LXC (HTTPS on 8200)"
-  address     = "${var.openbao_ip}/32"
-  groups      = [netbird_group.openbao_service.id]
-  enabled     = true
-}
-
-resource "netbird_network_router" "proxmox" {
-  network_id = netbird_network.homelab.id
-  peer       = data.netbird_peer.router.id
-  masquerade = true
-  metric     = 9999
-  enabled    = true
 }
 
 resource "netbird_policy" "openbao" {

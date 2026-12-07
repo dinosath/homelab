@@ -140,9 +140,13 @@ See [docs/WRAPPER-CHARTS.md](docs/WRAPPER-CHARTS.md) for a full explanation.
 
 ## OpenBao: backup and restore
 
-OpenBao runs **outside the cluster**, in its own LXC (**CT 111**, `192.168.1.161`), so rebuilding
+OpenBao runs **outside the cluster**, in its own LXC (**CT 111**), so rebuilding
 the Talos cluster doesn't touch your secrets. The GitOps runner installs and configures it
 (`terraform/openbao/`, `bootstrap/openbao.sh`); it unseals itself after every restart.
+
+CT 111 has no address on your LAN. It sits on a private bridge (`vmbr1`, `10.10.10.2`), and the
+Proxmox host forwards its own **port 8200** to it (`bootstrap/host-network.sh`). Use
+`https://<proxmox-host>:8200`.
 
 | What | Where |
 |---|---|
@@ -160,7 +164,7 @@ bao login                            # paste the token
 bao kv put secret/grafana admin_user=admin admin_password=...
 ```
 
-The UI is at `https://192.168.1.161:8200` (certificate from the private CA above).
+The UI is at `https://192.168.1.150:8200` (certificate from the private CA above).
 
 ### Remote access over NetBird
 
@@ -168,14 +172,14 @@ The UI is at `https://192.168.1.161:8200` (certificate from the private CA above
 `/etc/homelab/env` (see `.env.example`). Beyond those, you only supply a **NetBird API token**:
 
 1. NetBird dashboard: create a service user (admin role) and an access token for it.
-2. OpenBao UI (`https://192.168.1.161:8200/ui/`): in the `secret/` engine create a secret with path
+2. OpenBao UI (`https://192.168.1.150:8200/ui/`): in the `secret/` engine create a secret with path
    `runner/netbird` and key `token`.
 3. Within 10 minutes the runner applies `terraform/netbird/`.
 
 That gives you **`https://vault.<node>.nb.<base_domain>`** through the NetBird reverse
 proxy. The name is public, so NetBird SSO is required first (any user of your NetBird account;
-narrow with `vault_sso_group_ids`), then OpenBao's login. It also creates a private route to
-`192.168.1.161:8200` for devices you add to the `openbao-users` group. The custom domain must
+narrow with `vault_sso_group_ids`), then OpenBao's login. Devices you add to the `openbao-users` group can
+also reach port 8200 of the host over NetBird. The custom domain must
 already be set up in your NetBird account, and no service for that name may exist yet.
 
 External Secrets cannot read `secret/runner/*`, so apps never see the token.

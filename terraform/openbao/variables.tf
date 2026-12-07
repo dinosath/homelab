@@ -12,14 +12,15 @@ variable "proxmox_node" {
   type        = string
 }
 
-variable "network_bridge" {
+variable "openbao_bridge" {
   type    = string
-  default = "vmbr0"
+  default = "vmbr1"
 }
 
-variable "network_gateway" {
-  type    = string
-  default = "192.168.1.1"
+variable "openbao_gateway" {
+  description = "The host's address on the private bridge"
+  type        = string
+  default     = "10.10.10.1"
 }
 
 variable "storage_pool" {
@@ -38,5 +39,5 @@ variable "openbao_vmid" {
 
 variable "openbao_ip" {
   type    = string
-  default = "192.168.1.161"
+  default = "10.10.10.2"
 }

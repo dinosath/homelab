@@ -25,7 +25,7 @@ Everything below is driven from this repo. Two reconcilers, one source of truth:
 | What | ID | IP |
 |------|----|----|
 | gitops-runner (LXC) | 110 | 192.168.1.160 |
-| openbao (LXC) | 111 | 192.168.1.161 |
+| openbao (LXC) | 111 | 10.10.10.2 (private; host port 8200) |
 | talos-cp-1 | 120 | 192.168.1.171 (Kubernetes API) |
 | talos-worker-1/2 | 121/122 | 192.168.1.172/.173 |
 | agent-1/2 | 130/131 | 192.168.1.181/.182 (user `debian`) |
@@ -80,11 +80,11 @@ pct enter 110     # then: export TALOSCONFIG=~/.talos/homelab.yaml; talosctl hea
 
 ## OpenBao
 
-Its own LXC (CT 111, 192.168.1.161) with its own OpenTofu state (`terraform/openbao/`,
+Its own LXC (CT 111, 10.10.10.2 on the private bridge vmbr1) with its own OpenTofu state (`terraform/openbao/`,
 `prevent_destroy`), so `mise run rebuild` never touches it. Each reconcile runs
 `bootstrap/openbao.sh`: pinned package, TLS from a CA kept on the runner, static-seal
 auto-unseal, one-time `operator init` into `/etc/homelab/openbao-init.json`, and Kubernetes
-auth for the current cluster. External Secrets reaches it at `https://192.168.1.161:8200`.
+auth for the current cluster. External Secrets reaches it through the host, at `https://192.168.1.150:8200`.
 Backup and restore: README, "OpenBao: backup and restore".
 
 ## Branch

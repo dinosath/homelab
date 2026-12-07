@@ -29,6 +29,15 @@ resource "proxmox_virtual_environment_download_file" "debian_ct" {
   overwrite_unmanaged = true
 }
 
+# Private bridge inside the host: no physical port, so the LXC has no address on the LAN.
+# bootstrap/host-network.sh adds its outbound NAT and the host's port 8200 forward.
+resource "proxmox_virtual_environment_network_linux_bridge" "openbao" {
+  node_name = var.proxmox_node
+  name      = var.openbao_bridge
+  address   = "${var.openbao_gateway}/24"
+  comment   = "OpenBao private network (homelab repo)"
+}
+
 resource "proxmox_virtual_environment_container" "openbao" {
   node_name     = var.proxmox_node
   vm_id         = var.openbao_vmid
@@ -56,7 +65,7 @@ resource "proxmox_virtual_environment_container" "openbao" {
 
   network_interface {
     name   = "eth0"
-    bridge = var.network_bridge
+    bridge = proxmox_virtual_environment_network_linux_bridge.openbao.name
   }
 
   operating_system {
@@ -69,7 +78,7 @@ resource "proxmox_virtual_environment_container" "openbao" {
     ip_config {
       ipv4 {
         address = "${var.openbao_ip}/24"
-        gateway = var.network_gateway
+        gateway = var.openbao_gateway
       }
     }
     dns {

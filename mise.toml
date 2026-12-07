@@ -205,8 +205,9 @@ kubectl get svc -A --field-selector spec.type=LoadBalancer 2>/dev/null || echo "
 description = "Shell in the OpenBao LXC, ready for `bao login` and `bao kv put secret/<app> ...`"
 interactive = true
 run = '''
-ssh -t -i /root/.ssh/id_ed25519_homelab root@192.168.1.161 \
-  'export BAO_ADDR=https://192.168.1.161:8200 BAO_CACERT=/etc/openbao/tls/ca.crt; exec bash'
+bash -c '. bootstrap/lib-openbao.sh
+  ssh -t "${CT_SSH[@]}" "root@$OPENBAO_IP" \
+    "export BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt; exec bash"'
 '''
 
 [tasks.deps]

@@ -15,10 +15,10 @@ set -euo pipefail
 # A field of a runner-only secret in OpenBao; empty if absent. External Secrets is denied
 # secret/runner/*. The root token travels on stdin, never in an argument list.
 openbao_field() {
-  local init=/etc/homelab/openbao-init.json ip="${HOMELAB_OPENBAO_IP:-192.168.1.161}"
+  local init=/etc/homelab/openbao-init.json
   [ -r "$init" ] || return 0
-  jq -r .root_token "$init" | ssh -i /root/.ssh/id_ed25519_homelab -o BatchMode=yes -o ConnectTimeout=5 "root@$ip" \
-    "read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=https://$ip:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
+  jq -r .root_token "$init" | ssh "${CT_SSH[@]}" "root@$OPENBAO_IP" \
+    "read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
      bao kv get -mount=secret -field=$2 $1" 2>/dev/null || true
 }
 
@@ -54,6 +54,15 @@ main() {
     git merge --ff-only --quiet "origin/$BRANCH" || { log "checkout can't fast-forward to origin/$BRANCH"; exit 1; }
     log "at $(git rev-parse --short HEAD)"
   fi
+
+  # Keep the installed systemd units equal to the repo's.
+  local unit synced=0
+  for unit in homelab-reconcile.service homelab-reconcile.timer; do
+    [ -e "/etc/systemd/system/$unit" ] || continue
+    cmp -s "bootstrap/$unit" "/etc/systemd/system/$unit" && continue
+    install -m 644 "bootstrap/$unit" "/etc/systemd/system/$unit"; synced=1
+  done
+  if [ "$synced" = 1 ]; then systemctl daemon-reload; log "systemd units updated"; fi
 
   cd terraform
   tofu init -input=false >/dev/null
@@ -95,6 +104,9 @@ main() {
     *) cat terraform/openbao/plan.log; log "OpenBao tofu plan failed"; exit 1 ;;
   esac
   rm -f terraform/openbao/tfplan
+  . bootstrap/lib-openbao.sh
+  ssh "${HOST_SSH[@]}" "root@$PVE_HOST" bash -s -- "$OPENBAO_IP" <bootstrap/host-network.sh \
+    || log "host network setup failed (see above); will retry next run"
   bootstrap/openbao.sh || log "openbao setup failed (see above); will retry next run"
 
   # NetBird access to OpenBao (terraform/netbird). The only input is a NetBird API token,
