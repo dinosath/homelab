@@ -91,7 +91,13 @@ resource "proxmox_virtual_environment_container" "openbao" {
 
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = [operating_system[0].template_file_id, initialization[0].user_account]
+    # Proxmox reports a blank search domain after a network change; without ignoring it every
+    # reconcile would "fix" it and reboot the LXC.
+    ignore_changes = [
+      operating_system[0].template_file_id,
+      initialization[0].user_account,
+      initialization[0].dns[0].domain,
+    ]
   }
 }
 

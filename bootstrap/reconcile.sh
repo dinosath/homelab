@@ -53,6 +53,8 @@ main() {
     git checkout --quiet "$BRANCH" 2>/dev/null || git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
     git merge --ff-only --quiet "origin/$BRANCH" || { log "checkout can't fast-forward to origin/$BRANCH"; exit 1; }
     log "at $(git rev-parse --short HEAD)"
+    # main() was parsed from the old file: start over so a new commit is applied in full.
+    HOMELAB_NO_PULL=1 exec bootstrap/reconcile.sh
   fi
 
   # Keep the installed systemd units equal to the repo's.
