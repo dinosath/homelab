@@ -26,3 +26,9 @@ variable "vault_domain" {
   type        = string
   default     = "vault.deskminix300.homelab.nb.dinosath.dev"
 }
+
+variable "vault_sso_group_ids" {
+  description = "NetBird group IDs allowed through SSO on the vault URL; empty: any account user"
+  type        = list(string)
+  default     = []
+}

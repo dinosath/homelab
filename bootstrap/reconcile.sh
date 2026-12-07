@@ -12,6 +12,16 @@ set -euo pipefail
 # Everything runs inside main(): bash parses a whole function before executing it, so
 # the `git merge` below can replace this very file without confusing the running shell
 # (a plain top-level script is read incrementally and would resume at stale offsets).
+# A field of a runner-only secret in OpenBao; empty if absent. External Secrets is denied
+# secret/runner/*. The root token travels on stdin, never in an argument list.
+openbao_field() {
+  local init=/etc/homelab/openbao-init.json ip="${HOMELAB_OPENBAO_IP:-192.168.1.161}"
+  [ -r "$init" ] || return 0
+  jq -r .root_token "$init" | ssh -i /root/.ssh/id_ed25519_homelab -o BatchMode=yes -o ConnectTimeout=5 "root@$ip" \
+    "read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=https://$ip:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
+     bao kv get -mount=secret -field=$2 $1" 2>/dev/null || true
+}
+
 netbird_apply() {
   local rc=0
   tofu -chdir=terraform/netbird init -input=false >/dev/null || return 1
@@ -87,10 +97,13 @@ main() {
   rm -f terraform/openbao/tfplan
   bootstrap/openbao.sh || log "openbao setup failed (see above); will retry next run"
 
-  # NetBird access to OpenBao (terraform/netbird): only with a token in the runner's env.
-  if [ -n "${TF_VAR_netbird_token:-}" ]; then
-    netbird_apply || log "NetBird apply failed (see above); will retry next run"
+  # NetBird access to OpenBao (terraform/netbird). The only input is a NetBird API token,
+  # stored in OpenBao as secret/runner/netbird, key `token` (enter it in the OpenBao UI).
+  nb_token="${TF_VAR_netbird_token:-$(openbao_field runner/netbird token)}"
+  if [ -n "$nb_token" ]; then
+    (export TF_VAR_netbird_token="$nb_token"; netbird_apply) || log "NetBird apply failed (see above); will retry next run"
   fi
+  unset nb_token
 
   if ! kubectl get namespace argocd >/dev/null 2>&1; then
     # The Applications in kubernetes/apps track `main`; bootstrapping from another

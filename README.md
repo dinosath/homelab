@@ -164,26 +164,20 @@ The UI is at `https://192.168.1.161:8200` (certificate from the private CA above
 
 ### Remote access over NetBird
 
-`terraform/netbird/` gives OpenBao two ways in. The first is a URL,
-**`https://vault.deskminix300.homelab.nb.dinosath.dev`**, served by the NetBird reverse proxy: the
-name is public, but NetBird SSO is required and only users in the `openbao-users` group pass (then
-OpenBao's own login). The second is direct access from your NetBird devices:
-a Network with `192.168.1.161/32`, the Proxmox host as routing peer, and a policy that lets the
-`openbao-users` group reach TCP 8200. The runner applies it once it has a NetBird API token:
+The only thing you supply is a **NetBird API token**:
 
 1. NetBird dashboard: create a service user (admin role) and an access token for it.
-2. On the runner (`pct enter 110`), store it without it reaching shell history:
-   ```bash
-   read -rsp "NetBird token: " t; echo; echo "TF_VAR_netbird_token=$t" >> /etc/homelab/env; unset t
-   ```
-3. Wait for the next reconcile (10 minutes) or run `mise run reconcile`.
-4. In the dashboard, add your **user** (for the URL) and your devices (for direct access) to the
-   `openbao-users` group.
+2. OpenBao UI (`https://192.168.1.161:8200/ui/`): in the `secret/` engine create a secret with path
+   `runner/netbird` and key `token`.
+3. Within 10 minutes the runner applies `terraform/netbird/`.
 
-The custom domain must already be set up and validated in your NetBird account.
+That gives you **`https://vault.deskminix300.homelab.nb.dinosath.dev`** through the NetBird reverse
+proxy. The name is public, so NetBird SSO is required first (any user of your NetBird account;
+narrow with `vault_sso_group_ids`), then OpenBao's login. It also creates a private route to
+`192.168.1.161:8200` for devices you add to the `openbao-users` group. The custom domain must
+already be set up in your NetBird account, and no service for that name may exist yet.
 
-Then open `https://192.168.1.161:8200`. Trust the CA from `/etc/homelab/openbao-tls/ca.crt` to
-avoid the certificate warning.
+External Secrets cannot read `secret/runner/*`, so apps never see the token.
 
 ### Back up
 

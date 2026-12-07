@@ -134,7 +134,9 @@ kubectl -n external-secrets create configmap openbao-ca --from-file=ca.crt="$TLS
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
 k8s_ca=$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
-want=$(printf '%s %s' "$K8S_API" "$k8s_ca" | sha256sum | cut -d' ' -f1)
+# Bump POLICY_VERSION when the policy below changes, so it is written again.
+POLICY_VERSION=2
+want=$(printf '%s %s %s' "$K8S_API" "$k8s_ca" "$POLICY_VERSION" | sha256sum | cut -d' ' -f1)
 [ "$(cat "$AUTH_MARKER" 2>/dev/null)" = "$want" ] && exit 0
 [ -e "$INIT_FILE" ] || { log "no $INIT_FILE: configure Kubernetes auth by hand"; exit 1; }
 
@@ -148,7 +150,7 @@ jq -r .root_token "$INIT_FILE" | ct "
   bao auth list | grep -q '^kubernetes/' || bao auth enable kubernetes
   bao write auth/kubernetes/config kubernetes_host=$K8S_API \
     kubernetes_ca_cert=@/etc/openbao/tls/kubernetes-ca.crt disable_local_ca_jwt=true
-  printf 'path \"secret/data/*\" {\n  capabilities = [\"read\"]\n}\n' | bao policy write external-secrets -
+  printf 'path \"secret/data/*\" {\n  capabilities = [\"read\"]\n}\npath \"secret/data/runner/*\" {\n  capabilities = [\"deny\"]\n}\n' | bao policy write external-secrets -
   bao write auth/kubernetes/role/external-secrets \
     bound_service_account_names=external-secrets \
     bound_service_account_namespaces=external-secrets \
