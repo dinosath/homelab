@@ -100,7 +100,9 @@ main() {
   # NetBird access to OpenBao (terraform/netbird). The only input is a NetBird API token,
   # stored in OpenBao as secret/runner/netbird, key `token` (enter it in the OpenBao UI).
   nb_token="${TF_VAR_netbird_token:-$(openbao_field runner/netbird token)}"
-  if [ -n "$nb_token" ]; then
+  if [ -n "$nb_token" ] && [ -z "${TF_VAR_base_domain:-}" ]; then
+    log "NetBird token present but TF_VAR_base_domain is not set in .env: skipping NetBird"
+  elif [ -n "$nb_token" ]; then
     (export TF_VAR_netbird_token="$nb_token"; netbird_apply) || log "NetBird apply failed (see above); will retry next run"
   fi
   unset nb_token

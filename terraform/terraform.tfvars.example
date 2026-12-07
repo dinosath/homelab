@@ -3,7 +3,7 @@
 
 proxmox_url       = "https://192.168.1.150:8006"
 proxmox_api_token = "root@pam!gitops=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-proxmox_node      = "deskminix300"
+proxmox_node      = "pve" # your node name
 
 ssh_public_keys = ["ssh-ed25519 AAAA... you@host"]
 

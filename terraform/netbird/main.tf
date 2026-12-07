@@ -15,6 +15,10 @@ terraform {
   }
 }
 
+locals {
+  vault_domain = coalesce(var.vault_domain, "vault.${var.proxmox_node}.nb.${var.base_domain}")
+}
+
 provider "netbird" {
   token          = var.netbird_token
   management_url = var.netbird_management_url
@@ -22,7 +26,7 @@ provider "netbird" {
 
 # The Proxmox host, already a NetBird peer on the same LAN as OpenBao.
 data "netbird_peer" "router" {
-  name = var.netbird_router_peer
+  name = coalesce(var.netbird_router_peer, var.proxmox_node)
 }
 
 # Add your devices to this group in the NetBird dashboard; Terraform leaves its members alone.

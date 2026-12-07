@@ -4,6 +4,7 @@
 #
 #   bootstrap/create-runner.sh                 # defaults below, override via env
 #   CTID=110 CT_IP=192.168.1.160 bootstrap/create-runner.sh
+#   BASE_DOMAIN=example.com bootstrap/create-runner.sh   # for the NetBird vault URL
 #
 # Re-running is safe: an existing CT is left alone and only the setup is repeated.
 set -euo pipefail
@@ -66,6 +67,7 @@ if ! pct exec "$CTID" -- test -s /etc/homelab/env; then
     echo "PROXMOX_NODE=$PVE_NODE"
     echo "TF_VAR_proxmox_url=$PVE_URL"
     echo "TF_VAR_proxmox_node=$PVE_NODE"
+    [ -z "${BASE_DOMAIN:-}" ] || echo "TF_VAR_base_domain=$BASE_DOMAIN"
     echo "TF_VAR_proxmox_api_token=$TOKEN_USER!$TOKEN_ID=$secret"
     # single quotes: dotenv (mise) and systemd both strip them and keep the JSON intact
     echo "TF_VAR_ssh_public_keys='$(jq -c . <<<"$keys")'"

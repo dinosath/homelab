@@ -164,14 +164,15 @@ The UI is at `https://192.168.1.161:8200` (certificate from the private CA above
 
 ### Remote access over NetBird
 
-The only thing you supply is a **NetBird API token**:
+`<node>` and `<base_domain>` are `TF_VAR_proxmox_node` and `TF_VAR_base_domain` in the runner's
+`/etc/homelab/env` (see `.env.example`). Beyond those, you only supply a **NetBird API token**:
 
 1. NetBird dashboard: create a service user (admin role) and an access token for it.
 2. OpenBao UI (`https://192.168.1.161:8200/ui/`): in the `secret/` engine create a secret with path
    `runner/netbird` and key `token`.
 3. Within 10 minutes the runner applies `terraform/netbird/`.
 
-That gives you **`https://vault.deskminix300.homelab.nb.dinosath.dev`** through the NetBird reverse
+That gives you **`https://vault.<node>.nb.<base_domain>`** through the NetBird reverse
 proxy. The name is public, so NetBird SSO is required first (any user of your NetBird account;
 narrow with `vault_sso_group_ids`), then OpenBao's login. It also creates a private route to
 `192.168.1.161:8200` for devices you add to the `openbao-users` group. The custom domain must

@@ -10,10 +10,20 @@ variable "netbird_management_url" {
   default     = "https://api.netbird.io"
 }
 
-variable "netbird_router_peer" {
-  description = "Name of the NetBird peer that routes to the LAN"
+variable "proxmox_node" {
+  description = "Proxmox node name; set TF_VAR_proxmox_node in .env"
   type        = string
-  default     = "deskminix300"
+}
+
+variable "base_domain" {
+  description = "Your domain, e.g. example.com; set TF_VAR_base_domain in .env"
+  type        = string
+}
+
+variable "netbird_router_peer" {
+  description = "Name of the NetBird peer that routes to the LAN; empty: the Proxmox node name"
+  type        = string
+  default     = ""
 }
 
 variable "openbao_ip" {
@@ -22,9 +32,9 @@ variable "openbao_ip" {
 }
 
 variable "vault_domain" {
-  description = "Public name of the OpenBao reverse-proxy service (on a custom domain of your NetBird account)"
+  description = "Public name of the OpenBao reverse-proxy service; empty: vault.<node>.nb.<base_domain>"
   type        = string
-  default     = "vault.deskminix300.homelab.nb.dinosath.dev"
+  default     = ""
 }
 
 variable "vault_sso_group_ids" {

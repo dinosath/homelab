@@ -1,10 +1,10 @@
-# https://vault.deskminix300.homelab.nb.dinosath.dev -> OpenBao, through the NetBird reverse
+# https://vault.<node>.nb.<base_domain> -> OpenBao, through the NetBird reverse
 # proxy. The name is publicly reachable, so NetBird SSO is required before any request gets
 # to OpenBao. OpenBao's own login still applies. By default any user of your NetBird account
 # passes SSO; set vault_sso_group_ids to narrow it.
 resource "netbird_reverse_proxy_service" "vault" {
-  name    = var.vault_domain
-  domain  = var.vault_domain
+  name    = local.vault_domain
+  domain  = local.vault_domain
   enabled = true
 
   targets = [{

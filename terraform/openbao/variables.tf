@@ -8,8 +8,8 @@ variable "proxmox_api_token" {
 }
 
 variable "proxmox_node" {
-  type    = string
-  default = "deskminix300"
+  description = "Proxmox node name; set TF_VAR_proxmox_node in .env"
+  type        = string
 }
 
 variable "network_bridge" {
