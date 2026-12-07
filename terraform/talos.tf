@@ -4,24 +4,24 @@
 locals {
   cp_nodes = {
     for i, ip in var.talos_cp_ips : "talos-cp-${i + 1}" => {
-      ip     = ip
-      vmid   = var.talos_vmid_base + i
-      cores  = var.talos_cp_cores
-      memory = var.talos_cp_memory
-      disk   = var.talos_cp_disk
+      ip        = ip
+      vmid      = var.talos_vmid_base + i
+      cores     = var.talos_cp_cores
+      memory    = var.talos_cp_memory
+      disk      = var.talos_cp_disk
       data_disk = 0
-      role   = "controlplane"
+      role      = "controlplane"
     }
   }
   worker_nodes = {
     for i, ip in var.talos_worker_ips : "talos-worker-${i + 1}" => {
-      ip     = ip
-      vmid   = var.talos_vmid_base + length(var.talos_cp_ips) + i
-      cores  = var.talos_worker_cores
-      memory = var.talos_worker_memory
-      disk   = var.talos_worker_disk
+      ip        = ip
+      vmid      = var.talos_vmid_base + length(var.talos_cp_ips) + i
+      cores     = var.talos_worker_cores
+      memory    = var.talos_worker_memory
+      disk      = var.talos_worker_disk
       data_disk = var.talos_worker_data_disk
-      role   = "worker"
+      role      = "worker"
     }
   }
   talos_nodes      = merge(local.cp_nodes, local.worker_nodes)
@@ -129,8 +129,8 @@ resource "proxmox_virtual_environment_vm" "talos" {
   }
 
   operating_system { type = "l26" }
-  on_boot = true
-  machine = "q35"
+  on_boot       = true
+  machine       = "q35"
   scsi_hardware = "virtio-scsi-single"
 
   # The image only seeds a new disk. A newer Talos is rolled with `talosctl upgrade`
