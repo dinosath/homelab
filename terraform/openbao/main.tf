@@ -50,6 +50,11 @@ resource "proxmox_virtual_environment_container" "openbao" {
     nesting = true
   }
 
+  # The Proxmox GUI console opens a root shell without a login prompt.
+  console {
+    type = "shell"
+  }
+
   cpu {
     cores = 1
   }
