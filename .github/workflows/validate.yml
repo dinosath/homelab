@@ -90,8 +90,10 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           echo "placeholder, only so validate can evaluate file()" > ~/.ssh/id_ed25519_homelab
-          tofu init -backend=false -input=false
-          tofu validate
+          for dir in . openbao netbird; do
+            tofu -chdir="$dir" init -backend=false -input=false
+            tofu -chdir="$dir" validate
+          done
 
   ansible:
     runs-on: ubuntu-latest

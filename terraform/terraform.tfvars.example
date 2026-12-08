@@ -2,7 +2,7 @@
 # secrets come from /etc/homelab/env as TF_VAR_* instead (never commit tfvars).
 
 proxmox_url       = "https://192.168.1.150:8006"
-proxmox_api_token = "root@pam!gitops=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+proxmox_api_token = "gitops@pve!runner=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 proxmox_node      = "pve" # your node name
 
 ssh_public_keys = ["ssh-ed25519 AAAA... you@host"]

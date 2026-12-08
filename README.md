@@ -155,12 +155,23 @@ Proxmox host forwards its own **port 8200** to it (`bootstrap/host-network.sh`).
 | Recovery keys + root token | runner `/etc/homelab/openbao-init.json` |
 | TLS CA | runner `/etc/homelab/openbao-tls/` |
 
+**Your login.** Once, on the runner (`pct enter 110`), create the `admin` user and use it in the
+UI (method **Username**) instead of the root token:
+
+```bash
+cd /opt/homelab && /root/.local/bin/mise run vault-admin
+```
+
+Then copy `/etc/homelab/openbao-init.json` (recovery keys and root token) and
+`base64 /etc/homelab/openbao-seal.key` into a password manager and delete the init file from the
+runner. The runner works with its own narrow AppRole (`openbao-approle.json`). It only needs the
+init file again if a release raises `SETUP_VERSION` in `bootstrap/openbao.sh`; it says so in its log.
+
 **Adding secrets** (from the runner, `pct enter 110`):
 
 ```bash
-cat /etc/homelab/openbao-init.json   # root token
 cd /opt/homelab && /root/.local/bin/mise run vault-shell
-bao login                            # paste the token
+bao login -method=userpass username=admin
 bao kv put secret/grafana admin_user=admin admin_password=...
 ```
 
@@ -186,7 +197,17 @@ External Secrets cannot read `secret/runner/*`, so apps never see the token.
 
 ### Back up
 
-On the **Proxmox host**. Nothing does this automatically.
+The runner keeps a Proxmox backup job, **homelab-nightly** (Datacenter > Backup): CT 110 and 111
+every night at 02:30, 7 daily and 4 weekly copies. They are on the **same machine**; copy them
+elsewhere, or point the job at another storage in `bootstrap/host-backup.sh`.
+
+Test that the newest backup restores (throwaway CT 911, removed afterwards):
+
+```bash
+bootstrap/test-restore.sh        # on the Proxmox host
+```
+
+To back up by hand, on the **Proxmox host**:
 
 ```bash
 vzdump 111 --mode snapshot --compress zstd --storage local   # OpenBao: data and seal key

@@ -13,13 +13,10 @@ set -euo pipefail
 # the `git merge` below can replace this very file without confusing the running shell
 # (a plain top-level script is read incrementally and would resume at stale offsets).
 # A field of a runner-only secret in OpenBao; empty if absent. External Secrets is denied
-# secret/runner/*. The root token travels on stdin, never in an argument list.
+# secret/runner/*.
 openbao_field() {
-  local init=/etc/homelab/openbao-init.json
-  [ -r "$init" ] || return 0
-  jq -r .root_token "$init" | ssh "${CT_SSH[@]}" "root@$OPENBAO_IP" \
-    "read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
-     bao kv get -mount=secret -field=$2 $1" 2>/dev/null || true
+  [ -s "$APPROLE_FILE" ] || return 0
+  openbao_as_runner "bao kv get -mount=secret -field=$2 $1" 2>/dev/null || true
 }
 
 netbird_apply() {
@@ -109,6 +106,8 @@ main() {
   . bootstrap/lib-openbao.sh
   ssh "${HOST_SSH[@]}" "root@$PVE_HOST" bash -s -- "$OPENBAO_IP" <bootstrap/host-network.sh \
     || log "host network setup failed (see above); will retry next run"
+  ssh "${HOST_SSH[@]}" "root@$PVE_HOST" bash -s <bootstrap/host-backup.sh \
+    || log "backup job setup failed (see above); will retry next run"
   bootstrap/openbao.sh || log "openbao setup failed (see above); will retry next run"
 
   # NetBird access to OpenBao (terraform/netbird). The only input is a NetBird API token,

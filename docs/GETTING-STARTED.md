@@ -60,6 +60,9 @@ Disconnect the monitor and keyboard — you won't need them again.
 
 ## Step 2: Create API Token for Terraform
 
+Using the GitOps runner ([TALOS-GITOPS.md](TALOS-GITOPS.md))? Skip this step: it creates a
+limited account itself. To run OpenTofu from your own computer:
+
 1. Proxmox UI → **Datacenter → Permissions → API Tokens → Add**
 2. User: `root@pam`, Token ID: `homelab`
 3. **Uncheck** "Privilege Separation"

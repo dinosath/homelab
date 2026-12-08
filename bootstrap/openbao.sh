@@ -7,8 +7,10 @@
 #   - Auto-unseal: static key /etc/homelab/openbao-seal.key (runner), copied into the LXC.
 #     It is never generated when the LXC already holds data: a new key could not open it.
 #   - First run only: `bao operator init` into /etc/homelab/openbao-init.json (mode 600).
-#   - Kubernetes auth + External Secrets policy/role, redone whenever the cluster CA changes
-#     (a rebuilt cluster). Needs the root token from the init file.
+#   - Setup with the root token (first run, or SETUP_VERSION bumped): engines, auth methods,
+#     policies, the External Secrets role and a narrow AppRole for the runner. After that the
+#     init file can be moved off the runner.
+#   - Kubernetes auth config, redone with the AppRole whenever the cluster CA changes.
 set -euo pipefail
 
 VERSION=2.5.5
@@ -21,6 +23,9 @@ STATE_DIR=/etc/homelab
 SEAL_KEY="$STATE_DIR/openbao-seal.key"
 INIT_FILE="$STATE_DIR/openbao-init.json"
 AUTH_MARKER="$STATE_DIR/openbao-k8s-auth.sha256"
+SETUP_MARKER="$STATE_DIR/openbao-setup.version"
+# Bump when the setup block below changes, so it is applied again.
+SETUP_VERSION=3
 TLS="$STATE_DIR/openbao-tls"
 
 log() { printf '%s openbao: %s\n' "$(date -Is)" "$*"; }
@@ -126,9 +131,63 @@ done
 if [ "$(jq -r .initialized <<<"$status")" = false ]; then
   [ ! -e "$INIT_FILE" ] || { log "$INIT_FILE exists but OpenBao is empty: move it aside first"; exit 1; }
   (umask 077; cbao "operator init -format=json -recovery-shares=3 -recovery-threshold=2" > "$INIT_FILE")
-  rm -f "$AUTH_MARKER"
+  rm -f "$AUTH_MARKER" "$SETUP_MARKER" "$APPROLE_FILE"
   log "initialised; recovery keys and root token written to $INIT_FILE (mode 600)"
   sleep 3
+fi
+
+# ── Setup (needs the root token) ──
+if [ "$(cat "$SETUP_MARKER" 2>/dev/null)" != "$SETUP_VERSION" ] || [ ! -s "$APPROLE_FILE" ]; then
+  [ -e "$INIT_FILE" ] || { log "setup is out of date: put $INIT_FILE back for one run (README)"; exit 1; }
+  # The root token travels on stdin, never in an argument list.
+  jq -r .root_token "$INIT_FILE" | ct '
+    set -e
+    read -r BAO_TOKEN
+    export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
+    bao secrets list | grep -q "^secret/" || bao secrets enable -path=secret kv-v2
+    for m in kubernetes approle userpass; do bao auth list | grep -q "^$m/" || bao auth enable $m; done
+    bao policy write external-secrets - <<HCL
+path "secret/data/*" {
+  capabilities = ["read"]
+}
+path "secret/data/runner/*" {
+  capabilities = ["deny"]
+}
+HCL
+    bao policy write gitops-runner - <<HCL
+path "secret/data/runner/*" {
+  capabilities = ["read"]
+}
+path "auth/kubernetes/config" {
+  capabilities = ["create", "update"]
+}
+HCL
+    bao policy write admin - <<HCL
+path "*" {
+  capabilities = ["create", "read", "update", "delete", "list", "sudo"]
+}
+HCL
+    bao write auth/kubernetes/role/external-secrets \
+      bound_service_account_names=external-secrets \
+      bound_service_account_namespaces=external-secrets \
+      policies=external-secrets ttl=1h
+    bao write auth/approle/role/gitops-runner token_policies=gitops-runner token_ttl=10m token_max_ttl=10m
+  ' >/dev/null
+  if [ ! -s "$APPROLE_FILE" ]; then
+    (umask 077
+     jq -r .root_token "$INIT_FILE" | ct '
+       set -e
+       read -r BAO_TOKEN
+       export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
+       role=$(bao read -field=role_id auth/approle/role/gitops-runner/role-id)
+       secret=$(bao write -f -field=secret_id auth/approle/role/gitops-runner/secret-id)
+       printf "{\"role_id\":\"%s\",\"secret_id\":\"%s\"}\n" "$role" "$secret"
+     ' > "$APPROLE_FILE.new")
+    mv "$APPROLE_FILE.new" "$APPROLE_FILE"
+  fi
+  echo "$SETUP_VERSION" > "$SETUP_MARKER"
+  rm -f "$AUTH_MARKER"
+  log "policies, roles and the runner's AppRole configured"
 fi
 
 # ── Cluster wiring ──
@@ -137,27 +196,11 @@ kubectl -n external-secrets create configmap openbao-ca --from-file=ca.crt="$TLS
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
 k8s_ca=$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
-# Bump POLICY_VERSION when the policy below changes, so it is written again.
-POLICY_VERSION=2
-want=$(printf '%s %s %s' "$K8S_API" "$k8s_ca" "$POLICY_VERSION" | sha256sum | cut -d' ' -f1)
+want=$(printf '%s %s' "$K8S_API" "$k8s_ca" | sha256sum | cut -d' ' -f1)
 [ "$(cat "$AUTH_MARKER" 2>/dev/null)" = "$want" ] && exit 0
-[ -e "$INIT_FILE" ] || { log "no $INIT_FILE: configure Kubernetes auth by hand"; exit 1; }
 
 base64 -d <<<"$k8s_ca" | ct "cat > /etc/openbao/tls/kubernetes-ca.crt && chown openbao:openbao /etc/openbao/tls/kubernetes-ca.crt"
-# The root token travels on stdin, never in an argument list.
-jq -r .root_token "$INIT_FILE" | ct "
-  set -e
-  read -r BAO_TOKEN
-  export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
-  bao secrets list | grep -q '^secret/' || bao secrets enable -path=secret kv-v2
-  bao auth list | grep -q '^kubernetes/' || bao auth enable kubernetes
-  bao write auth/kubernetes/config kubernetes_host=$K8S_API \
-    kubernetes_ca_cert=@/etc/openbao/tls/kubernetes-ca.crt disable_local_ca_jwt=true
-  printf 'path \"secret/data/*\" {\n  capabilities = [\"read\"]\n}\npath \"secret/data/runner/*\" {\n  capabilities = [\"deny\"]\n}\n' | bao policy write external-secrets -
-  bao write auth/kubernetes/role/external-secrets \
-    bound_service_account_names=external-secrets \
-    bound_service_account_namespaces=external-secrets \
-    policies=external-secrets ttl=1h
-" >/dev/null
+openbao_as_runner "bao write auth/kubernetes/config kubernetes_host=$K8S_API \
+  kubernetes_ca_cert=@/etc/openbao/tls/kubernetes-ca.crt disable_local_ca_jwt=true" >/dev/null
 echo "$want" > "$AUTH_MARKER"
-log "Kubernetes auth, policy and role configured for $K8S_API"
+log "Kubernetes auth configured for $K8S_API"

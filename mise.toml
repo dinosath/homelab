@@ -201,6 +201,11 @@ kubectl get svc -A --field-selector spec.type=LoadBalancer 2>/dev/null || echo "
 # initialises and configures it (bootstrap/openbao.sh); you only add secrets.
 # ══════════════════════════════════════
 
+[tasks.vault-admin]
+description = "Create or reset the OpenBao UI login `admin` (asks for a password)"
+interactive = true
+run = "bootstrap/openbao-admin.sh"
+
 [tasks.vault-shell]
 description = "Shell in the OpenBao LXC, ready for `bao login` and `bao kv put secret/<app> ...`"
 interactive = true

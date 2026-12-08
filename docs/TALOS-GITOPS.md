@@ -45,8 +45,11 @@ pct exec 110 -- bash -lc 'cd /opt/homelab && mise run reconcile'     # first app
 pct exec 110 -- systemctl enable --now homelab-reconcile.timer       # then every 10 min
 ```
 
-The runner holds a Proxmox API token (`root@pam!gitops`, no privilege separation) and an
-SSH key authorised on the host: it can do anything on the host. Keep the LXC private.
+The runner has its own Proxmox account, `gitops@pve`, limited to the privileges OpenTofu needs
+(`bootstrap/proxmox-user.sh`; `create-runner.sh` runs it, an older runner needs it run once on
+the host). It also has an SSH key for `root` on the host, accepted only from the runner's
+address, which the provider needs for disk imports and snippets. That key still means the
+runner can do anything on the host: keep the LXC private.
 `/etc/homelab/env` is the only place the secret lives.
 
 ## What `reconcile` does

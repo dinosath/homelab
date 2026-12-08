@@ -15,8 +15,6 @@ CT_GW="${CT_GW:-192.168.1.1}"
 CT_BRIDGE="${CT_BRIDGE:-vmbr0}"
 CT_STORAGE="${CT_STORAGE:-local-lvm}"
 CT_TEMPLATE="${CT_TEMPLATE:-local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst}"
-TOKEN_USER="${TOKEN_USER:-root@pam}"
-TOKEN_ID="${TOKEN_ID:-gitops}"
 PVE_NODE="${PVE_NODE:-$(hostname)}"
 PVE_URL="${PVE_URL:-https://$(hostname -I | awk '{print $1}'):8006}"
 export HOMELAB_BRANCH="${HOMELAB_BRANCH:-main}"
@@ -51,15 +49,7 @@ pub=$(pct exec "$CTID" -- cat /root/.ssh/id_ed25519_homelab.pub)
 grep -qF "${pub%% gitops-runner*}" /root/.ssh/authorized_keys || echo "$pub" >> /root/.ssh/authorized_keys
 
 # Env file last, so the agent VMs' SSH keys include the runner's own key.
-# Proxmox API token for the provider. Its secret is shown once, so it is written
-# straight into the runner's env file and never printed.
 if ! pct exec "$CTID" -- test -s /etc/homelab/env; then
-  if pveum user token list "$TOKEN_USER" --output-format json | jq -e --arg t "$TOKEN_ID" '.[]|select(.tokenid==$t)' >/dev/null; then
-    echo "Token $TOKEN_USER!$TOKEN_ID exists but the runner has no env file." >&2
-    echo "Remove it (pveum user token remove $TOKEN_USER $TOKEN_ID) and re-run." >&2
-    exit 1
-  fi
-  secret=$(pveum user token add "$TOKEN_USER" "$TOKEN_ID" --privsep 0 --output-format json | jq -r .value)
   keys=$(jq -Rn '[inputs|select(length>0 and (startswith("#")|not))]' </root/.ssh/authorized_keys)
   pct exec "$CTID" -- mkdir -p /etc/homelab
   {
@@ -68,13 +58,14 @@ if ! pct exec "$CTID" -- test -s /etc/homelab/env; then
     echo "TF_VAR_proxmox_url=$PVE_URL"
     echo "TF_VAR_proxmox_node=$PVE_NODE"
     [ -z "${BASE_DOMAIN:-}" ] || echo "TF_VAR_base_domain=$BASE_DOMAIN"
-    echo "TF_VAR_proxmox_api_token=$TOKEN_USER!$TOKEN_ID=$secret"
     # single quotes: dotenv (mise) and systemd both strip them and keep the JSON intact
     echo "TF_VAR_ssh_public_keys='$(jq -c . <<<"$keys")'"
     echo "HOMELAB_BRANCH=$HOMELAB_BRANCH"
   } | pct exec "$CTID" -- sh -c 'umask 077; cat > /etc/homelab/env'
-  unset secret
 fi
+
+# The runner's own limited Proxmox account and API token.
+CTID="$CTID" "$SRC/bootstrap/proxmox-user.sh"
 
 cat <<MSG
 
