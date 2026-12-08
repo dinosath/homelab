@@ -42,11 +42,26 @@ resource "proxmox_virtual_environment_file" "agent_cloud_init" {
         - npm
         - python3-venv
         - ca-certificates
+      write_files:
+        # The Proxmox GUI console logs in by itself.
+        - path: /etc/systemd/system/getty@tty1.service.d/autologin.conf
+          content: |
+            [Service]
+            ExecStart=
+            ExecStart=-/sbin/agetty --autologin debian --noclear %I $TERM
       runcmd:
+        - systemctl daemon-reload
+        - systemctl restart getty@tty1
         - systemctl enable --now qemu-guest-agent
         - systemctl enable --now docker
         - usermod -aG docker debian
     EOT
+  }
+
+  # cloud-init runs once, so edits here apply to new VMs only. Replacing the snippet of an
+  # existing VM would change nothing and trip the runner's destroy guard.
+  lifecycle {
+    ignore_changes = [source_raw]
   }
 }
 

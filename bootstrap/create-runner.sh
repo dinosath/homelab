@@ -31,7 +31,7 @@ if ! pct status "$CTID" >/dev/null 2>&1; then
     --hostname gitops-runner --unprivileged 1 --features nesting=1 \
     --cores 2 --memory 2048 --swap 512 --rootfs "$CT_STORAGE:16" \
     --net0 "name=eth0,bridge=$CT_BRIDGE,ip=$CT_IP/24,gw=$CT_GW" \
-    --nameserver 1.1.1.1 --onboot 1 --tags gitops \
+    --nameserver 1.1.1.1 --onboot 1 --tags gitops --cmode shell \
     --ssh-public-keys /tmp/runner-authorized_keys
   rm -f /tmp/runner-authorized_keys
   pct start "$CTID"
