@@ -51,7 +51,17 @@ Infrastructure-as-code managed homelab. Single mini PC today, multi-node tomorro
 | gitops-runner (LXC) | 2 | 2 GB | 16 GB | Reconciles Proxmox from Git |
 | openbao (LXC) | 1 | 1 GB | 8 GB | Secrets store |
 
-**Start with [docs/TALOS-GITOPS.md](docs/TALOS-GITOPS.md)**: the runner, the reconcile loop and
+**Install** on a fresh Proxmox VE host, as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dinosath/homelab/main/bootstrap/install.sh | bash
+```
+
+It creates the GitOps runner, provisions everything and turns on the 10-minute reconcile; the
+end of its output lists the few secrets only you can add. Then set up the
+[off-site backup](#off-site-backup).
+
+**Then read [docs/TALOS-GITOPS.md](docs/TALOS-GITOPS.md)**: the runner, the reconcile loop and
 the bootstrap steps. Parts of the older docs below still describe the k3s/Ubuntu layout.
 
 ## Repository Structure

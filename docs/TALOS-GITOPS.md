@@ -36,7 +36,14 @@ All overridable in `terraform/variables.tf` (`talos_*_ips`, `agent_ips`, ...). S
 
 ## Bootstrapping from nothing
 
-On the Proxmox host, in a checkout of this repo:
+On the Proxmox host, as root, one command (your SSH key must be in `/root/.ssh/authorized_keys`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dinosath/homelab/main/bootstrap/install.sh | bash
+# settings go in front of `bash`, e.g. BASE_DOMAIN=example.com CT_IP=192.168.1.160
+```
+
+`bootstrap/install.sh` runs the three steps below and is safe to re-run. By hand, in a checkout of this repo:
 
 ```bash
 apt install jq
