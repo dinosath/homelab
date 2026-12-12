@@ -1,0 +1,18 @@
+---
+# Reads secret/<bao_path> from OpenBao into `bao_secret` (a dict; empty if absent or if
+# OpenBao isn't initialised yet). Needs tasks/runner-context.yml first.
+- name: Read an OpenBao secret
+  ansible.builtin.uri:
+    url: "{{ bao_addr }}/v1/secret/data/{{ bao_path }}"
+    headers:
+      X-Vault-Token: "{{ bao_token }}"
+    ca_path: "{{ bao_ca }}"
+    status_code: [200, 404]
+  register: bao_read
+  when: bao_token is defined
+  no_log: true
+
+- name: Keep its fields
+  ansible.builtin.set_fact:
+    bao_secret: "{{ bao_read.json.data.data if (bao_read.status | default(0)) == 200 else {} }}"
+  no_log: true

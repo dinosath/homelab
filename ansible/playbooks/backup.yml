@@ -1,0 +1,227 @@
+---
+# Nightly encrypted off-site copy of what a rebuild from scratch needs. Runs on the GitOps
+# runner (CT 110): `mise run backup`, nightly from homelab-offsite-backup.timer.
+#
+# One archive, encrypted with age to PUBLIC keys (the runner can't decrypt it), uploaded with
+# rclone (Google Drive by default; any rclone remote works). It holds:
+#   runner/   /etc/homelab (Proxmox token, OpenBao seal key, root token and recovery keys,
+#             TLS CA), the runner's SSH key, every terraform.tfstate (Talos secrets, NetBird keys)
+#   proxmox/  the PBS encryption key(s), /etc/pve/priv/storage/*.enc
+#   openbao/  CT 111's /var/lib/openbao/data, copied while it runs (file storage backend)
+#
+# Settings: OpenBao secret `secret/runner/backup` (External Secrets can't read secret/runner/*):
+#   age_recipient   age public key(s), `age1...`, one per line; the private key lives in
+#                   Bitwarden and offline, never on the homelab
+#   rclone_conf     an rclone config holding the remote below
+#   remote          rclone destination, e.g. `gdrive:homelab-backups`
+#   keep_days       optional, default 90: older archives in `remote` are deleted
+#   ping_url        optional: a healthchecks.io check URL, pinged on success and on /fail
+# Without age_recipient, rclone_conf and remote the play ends and changes nothing.
+- name: Off-site backup
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo_dir: "{{ (playbook_dir + '/../..') | realpath }}"
+
+  tasks:
+    - name: Runner context
+      ansible.builtin.include_tasks: tasks/runner-context.yml
+
+    - name: Settings
+      ansible.builtin.include_tasks: tasks/openbao-read.yml
+      vars:
+        bao_path: runner/backup
+
+    - name: Stop here if the backup isn't set up
+      ansible.builtin.meta: end_play
+      when: not (bao_secret.age_recipient | default('') and bao_secret.rclone_conf | default('') and bao_secret.remote | default(''))
+
+    - name: Pick the settings
+      ansible.builtin.set_fact:
+        recipients: "{{ bao_secret.age_recipient | split('\n') | map('trim') | select | list }}"
+        remote: "{{ bao_secret.remote | trim }}"
+        keep_days: "{{ bao_secret.keep_days | default('90', true) | trim }}"
+        ping_url: "{{ bao_secret.ping_url | default('') | trim }}"
+        archive_name: "homelab-{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}.tar.zst.age"
+
+    - name: Check the settings
+      ansible.builtin.assert:
+        that:
+          - recipients | length > 0
+          - recipients | reject('match', '^age1[0-9a-z]+$') | list | length == 0
+          - keep_days is match('^[0-9]+$')
+        fail_msg: age_recipient must hold only age public keys (age1...), one per line; keep_days a number
+        quiet: true
+
+    - name: Back up, encrypt, upload
+      block:
+        - name: Make a private work directory
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: offsite-backup.
+          register: work
+
+        - name: Make the archive's directories
+          ansible.builtin.file:
+            path: "{{ work.path }}/homelab-backup/{{ item }}"
+            state: directory
+            mode: "0700"
+          loop: [runner, proxmox, openbao]
+
+        # rclone writes refreshed OAuth tokens back to its config; a throwaway copy is fine
+        # because the refresh token kept in OpenBao stays valid.
+        - name: Write the rclone config
+          ansible.builtin.copy:
+            content: "{{ bao_secret.rclone_conf }}\n"
+            dest: "{{ work.path }}/rclone.conf"
+            mode: "0600"
+          no_log: true
+
+        - name: Write the age recipients
+          ansible.builtin.copy:
+            content: "{{ recipients | join('\n') }}\n"
+            dest: "{{ work.path }}/recipients"
+            mode: "0600"
+
+        - name: Find the OpenTofu states
+          ansible.builtin.find:
+            paths: "{{ repo_dir }}/terraform"
+            patterns: terraform.tfstate
+            recurse: true
+            excludes: [.terraform]
+          register: states
+
+        - name: Copy the runner's keys and state
+          ansible.builtin.command:
+            argv: "{{ ['tar', '-C', '/', '-cf', work.path + '/homelab-backup/runner/runner.tar',
+                       'etc/homelab', 'root/.ssh/id_ed25519_homelab', 'root/.ssh/id_ed25519_homelab.pub']
+                      + (states.files | map(attribute='path') | map('regex_replace', '^/', '') | list) }}"
+          changed_when: true
+
+        - name: Find the PBS encryption keys on the host
+          ansible.builtin.find:
+            paths: /etc/pve/priv/storage
+            patterns: "*.enc"
+          delegate_to: pve
+          register: pbs_keys
+
+        - name: Copy the PBS encryption keys
+          ansible.builtin.fetch:
+            src: "{{ item.path }}"
+            dest: "{{ work.path }}/homelab-backup/proxmox/"
+            flat: true
+          loop: "{{ pbs_keys.files }}"
+          loop_control:
+            label: "{{ item.path }}"
+          delegate_to: pve
+
+        - name: Note a missing PBS key
+          ansible.builtin.debug:
+            msg: No PBS encryption key on the host yet; VM backups on PBS are not encrypted.
+          when: pbs_keys.files | length == 0
+
+        # The file backend writes each entry as its own file, so a copy taken while OpenBao
+        # runs restores to a usable (at worst slightly older) state.
+        - name: Pack OpenBao's data in its LXC
+          ansible.builtin.command:
+            argv: [tar, -C, /var/lib/openbao, -cf, /root/openbao-data.tar, data]
+          delegate_to: openbao
+          changed_when: true
+
+        - name: Copy OpenBao's data
+          ansible.builtin.fetch:
+            src: /root/openbao-data.tar
+            dest: "{{ work.path }}/homelab-backup/openbao/data.tar"
+            flat: true
+          delegate_to: openbao
+
+        - name: Remove the copy from OpenBao's LXC
+          ansible.builtin.file:
+            path: /root/openbao-data.tar
+            state: absent
+          delegate_to: openbao
+
+        - name: Write the manifest
+          ansible.builtin.copy:
+            dest: "{{ work.path }}/homelab-backup/MANIFEST"
+            mode: "0600"
+            content: |
+              created={{ now(utc=true).isoformat() }}
+              commit={{ lookup('ansible.builtin.pipe', 'git -C ' + repo_dir + ' rev-parse HEAD') }}
+              restore: README.md, "Off-site backup"
+
+        - name: Compress and encrypt
+          ansible.builtin.shell:
+            cmd: >-
+              set -o pipefail;
+              tar -C {{ work.path | quote }} -cf - homelab-backup
+              | zstd -q -19 -T0
+              | age -R {{ (work.path + '/recipients') | quote }} > {{ (work.path + '/' + archive_name) | quote }}
+            executable: /bin/bash
+          changed_when: true
+
+        - name: Remove the unencrypted copy
+          ansible.builtin.file:
+            path: "{{ work.path }}/homelab-backup"
+            state: absent
+
+        - name: Upload
+          ansible.builtin.command:
+            argv: [rclone, copyto, --retries, "5", "{{ work.path }}/{{ archive_name }}", "{{ remote }}/{{ archive_name }}"]
+          environment:
+            RCLONE_CONFIG: "{{ work.path }}/rclone.conf"
+          changed_when: true
+
+        - name: Read the uploaded size
+          ansible.builtin.command:
+            argv: [rclone, lsjson, --files-only, --include, "{{ archive_name }}", "{{ remote }}"]
+          environment:
+            RCLONE_CONFIG: "{{ work.path }}/rclone.conf"
+          register: uploaded
+          changed_when: false
+
+        - name: Read the local size
+          ansible.builtin.stat:
+            path: "{{ work.path }}/{{ archive_name }}"
+          register: local_archive
+
+        - name: Check the upload is complete
+          ansible.builtin.assert:
+            that: (uploaded.stdout | from_json | first).Size == local_archive.stat.size
+            fail_msg: the uploaded archive's size differs from the local one
+            success_msg: "uploaded {{ archive_name }} ({{ local_archive.stat.size }} bytes) to {{ remote }}"
+
+        - name: Delete archives older than keep_days
+          ansible.builtin.command:
+            argv: [rclone, delete, --min-age, "{{ keep_days }}d", --include, "homelab-*.tar.zst.age", "{{ remote }}"]
+          environment:
+            RCLONE_CONFIG: "{{ work.path }}/rclone.conf"
+          changed_when: true
+
+        - name: Report success
+          ansible.builtin.uri:
+            url: "{{ ping_url }}"
+            timeout: 10
+          when: ping_url | length > 0
+          no_log: true
+
+      rescue:
+        - name: Report the failure
+          ansible.builtin.uri:
+            url: "{{ ping_url }}/fail"
+            timeout: 10
+          when: ping_url | length > 0
+          failed_when: false
+          no_log: true
+
+        - name: Fail
+          ansible.builtin.fail:
+            msg: "Off-site backup failed at: {{ ansible_failed_task.name | default('?') }}"
+
+      always:
+        - name: Remove the work directory
+          ansible.builtin.file:
+            path: "{{ work.path }}"
+            state: absent
+          when: work.path is defined

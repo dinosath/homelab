@@ -51,7 +51,17 @@ Infrastructure-as-code managed homelab. Single mini PC today, multi-node tomorro
 | gitops-runner (LXC) | 2 | 2 GB | 16 GB | Reconciles Proxmox from Git |
 | openbao (LXC) | 1 | 1 GB | 8 GB | Secrets store |
 
-**Start with [docs/TALOS-GITOPS.md](docs/TALOS-GITOPS.md)**: the runner, the reconcile loop and
+**Install** on a fresh Proxmox VE host, as root:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dinosath/homelab/main/bootstrap/install.sh | sh
+```
+
+That installs mise and runs `mise run install` (Ansible, `ansible/playbooks/install.yml`). It creates the GitOps runner, provisions everything and turns on the 10-minute reconcile; the
+end of its output lists the few secrets only you can add. Then set up the
+[off-site backup](#off-site-backup).
+
+**Then read [docs/TALOS-GITOPS.md](docs/TALOS-GITOPS.md)**: the runner, the reconcile loop and
 the bootstrap steps. Parts of the older docs below still describe the k3s/Ubuntu layout.
 
 ## Repository Structure
@@ -208,9 +218,35 @@ address, the `PAPERCLIP_HOME_LAB_HOST` secret in cloud-iac. NetBird's default `A
 lets every peer reach every other one; disable or narrow it in the dashboard if you want
 the agents reachable from the VPS only.
 
+### Sign in with Google
+
+OpenBao and Proxmox log you in with your Google account (`mise run google-login`, the Ansible
+playbook `ansible/playbooks/google-login.yml`, which `reconcile` runs), with no login server of our own. The NetBird SSO in front of them is the first gate:
+sign in to NetBird with the same Google account and only you get as far as the login page.
+
+Google accepts only redirect addresses on a real domain, so this works at the NetBird names
+(`https://vault.<node>.nb.<base_domain>`, your Proxmox NetBird URL), not at the LAN IPs, where the
+usual logins keep working. Keep the root token and `root@pam` as the way in when Google can't be reached.
+
+1. [Google Cloud Console](https://console.cloud.google.com/apis/credentials): create a project, set
+   up the OAuth consent screen (External; add your address as a test user), then **Create
+   credentials → OAuth client ID → Web application** with these **Authorized redirect URIs**:
+   - `https://vault.<node>.nb.<base_domain>/ui/vault/auth/oidc/oidc/callback`
+   - `http://localhost:8250/oidc/callback` (for `bao login -method=oidc` from a laptop)
+   - your Proxmox NetBird URL, exactly as the browser shows it, without a path, e.g. `https://proxmox.<node>.nb.<base_domain>`
+2. In OpenBao create `secret/runner/google-oidc` with `client_id`, `client_secret` and
+   `admin_emails` (your Google address; several separated by commas). Every address listed gets
+   **full admin** in both.
+3. Within 10 minutes: in the OpenBao UI choose method **OIDC** and *Sign in with OIDC Provider*;
+   on Proxmox choose realm **google**.
+
+Removing an address from `admin_emails` locks it out of OpenBao at the next run. In Proxmox, also
+delete the user `<address>@google` (Datacenter → Permissions → Users).
+
 ### Back up
 
-On the **Proxmox host**. Nothing does this automatically.
+The nightly [off-site backup](#off-site-backup) copies OpenBao's data, the seal key and the
+init file off the machine, encrypted. For a full CT snapshot by hand, on the **Proxmox host**:
 
 ```bash
 vzdump 111 --mode snapshot --compress zstd --storage local   # OpenBao: data and seal key
@@ -244,6 +280,70 @@ manager (`base64 /etc/homelab/openbao-seal.key` on the runner).
   on the runner, move `openbao-init.json` aside, and run `mise run reconcile` for an empty OpenBao.
 
 Check afterwards: `bao status` (in `vault-shell`) shows `Initialized true`, `Sealed false`.
+
+## Off-site backup
+
+Every night at 03:30 (after the 02:00 PBS job) the runner builds one archive of everything a
+rebuild from scratch needs, encrypts it with [age](https://age-encryption.org) and uploads it
+with [rclone](https://rclone.org) (`mise run backup`, the Ansible playbook `ansible/playbooks/backup.yml`;
+timer `homelab-offsite-backup.timer`, which `mise run runner-setup` installs and enables):
+
+| In the archive | Why |
+|---|---|
+| runner `/etc/homelab` | Proxmox token, OpenBao seal key, root token and recovery keys, TLS CA |
+| runner SSH key | the host and the VMs trust it |
+| every `terraform.tfstate` | Talos secrets, NetBird setup keys; without it a new runner would rebuild instead of adopt |
+| host `/etc/pve/priv/storage/*.enc` | the PBS encryption key: without it the PBS backups can't be read |
+| CT 111 `/var/lib/openbao/data` | all secrets, copied live |
+
+It is encrypted to an age **public** key, so the runner can't read its own backups; the private
+key never touches the homelab. VM disks are not in it: they go to PBS.
+
+### Set up (once, about 10 minutes)
+
+On your laptop:
+
+1. `age-keygen -o homelab-backup.agekey`. Save the whole file in Bitwarden (a secure note or an
+   attachment), and keep a second copy offline (printed, or a USB stick in a drawer). Note the
+   `# public key: age1...` line, then delete the local file.
+2. `rclone config`: a new remote named `gdrive`, type `drive`, scope `drive.file` (rclone sees only
+   the files it creates), and sign in with Google in the browser. Any other rclone backend works
+   too (Backblaze B2, S3, a Hetzner Storage Box over SFTP). `rclone config file` shows where it saved it.
+3. In OpenBao (UI at `https://192.168.1.150:8200/ui/`, or `mise run vault-shell` on the runner),
+   create `secret/runner/backup` with:
+
+   | Key | Value |
+   |---|---|
+   | `age_recipient` | the `age1...` public key (several, one per line, if you want more than one key) |
+   | `rclone_conf` | the `[gdrive]` section of your rclone config, as is |
+   | `remote` | `gdrive:homelab-backups` |
+   | `keep_days` | optional, default `90` |
+   | `ping_url` | optional, a [healthchecks.io](https://healthchecks.io) check URL: you get an email when a night is missed |
+
+   From the CLI: `bao kv put secret/runner/backup age_recipient=age1... remote=gdrive:homelab-backups rclone_conf=@rclone.conf`.
+4. On the runner, run it once and look for `uploaded homelab-<date>.tar.zst.age`:
+   `cd /opt/homelab && /root/.local/bin/mise run backup`
+
+Old archives are deleted after `keep_days` (Google Drive keeps them in its trash for 30 more days).
+
+### Restore from it
+
+On any machine with `age`, `rclone` and `zstd`, and the private key from Bitwarden:
+
+```bash
+rclone copy gdrive:homelab-backups/homelab-<date>.tar.zst.age .
+age -d -i homelab-backup.agekey homelab-<date>.tar.zst.age | zstd -d | tar -xf -
+ls homelab-backup/   # runner/runner.tar  proxmox/*.enc  openbao/data.tar  MANIFEST
+```
+
+Then put the pieces back:
+- `runner/runner.tar` holds `/etc/homelab`, the runner's SSH key and the OpenTofu states (under
+  `opt/homelab/terraform/`). Extract it at `/` in the runner **before its first reconcile**
+  (`tar -C / -xf runner.tar`). On a brand-new Proxmox host, also create a new API token and put it in
+  `/etc/homelab/env`: the old one belonged to the old host.
+- `proxmox/*.enc` goes to `/etc/pve/priv/storage/` on the host; the PBS backups then restore as usual.
+- `openbao/data.tar` goes to `/var/lib/openbao/` in CT 111, with OpenBao stopped
+  (`tar -C /var/lib/openbao -xf data.tar`, then `systemctl start openbao`).
 
 ## Design Principles
 

@@ -1,0 +1,221 @@
+---
+# Installs the homelab on a Proxmox VE host. Run as root ON THE HOST: `mise run install`
+# (bootstrap/install.sh does that for a fresh host). Safe to re-run: every step skips what exists.
+#
+#   1. creates the GitOps runner LXC (CT 110, Debian 13) and gives it a checkout of this repo
+#   2. inside it: mise, the tools and `mise run runner-setup` (ansible/playbooks/runner.yml)
+#   3. trusts the runner's SSH key, creates its Proxmox API token and writes /etc/homelab/env
+#   4. runs the first reconcile (VMs, Talos, OpenBao, ArgoCD) and turns on the 10-minute timer
+#
+# Settings, all optional, from the environment: CTID, CT_IP, CT_GW, CT_BRIDGE, CT_STORAGE,
+# CT_TEMPLATE, TOKEN_USER, TOKEN_ID, PVE_NODE, PVE_URL, HOMELAB_BRANCH, REPO_URL, BASE_DOMAIN.
+- name: Install the homelab
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ctid: "{{ lookup('env', 'CTID') | default('110', true) }}"
+    ct_ip: "{{ lookup('env', 'CT_IP') | default('192.168.1.160', true) }}"
+    ct_gw: "{{ lookup('env', 'CT_GW') | default('192.168.1.1', true) }}"
+    ct_bridge: "{{ lookup('env', 'CT_BRIDGE') | default('vmbr0', true) }}"
+    ct_storage: "{{ lookup('env', 'CT_STORAGE') | default('local-lvm', true) }}"
+    ct_template: "{{ lookup('env', 'CT_TEMPLATE') | default('local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst', true) }}"
+    token_user: "{{ lookup('env', 'TOKEN_USER') | default('root@pam', true) }}"
+    token_id: "{{ lookup('env', 'TOKEN_ID') | default('gitops', true) }}"
+    branch: "{{ lookup('env', 'HOMELAB_BRANCH') | default('main', true) }}"
+    repo_url: "{{ lookup('env', 'REPO_URL') | default('https://github.com/dinosath/homelab.git', true) }}"
+    base_domain: "{{ lookup('env', 'BASE_DOMAIN') }}"
+    repo_dir: "{{ (playbook_dir + '/../..') | realpath }}"
+    in_ct: [pct, exec, "{{ ctid }}", --]
+
+  tasks:
+    - name: Check this is a Proxmox VE host
+      ansible.builtin.command: pveversion
+      changed_when: false
+
+    - name: Read root's authorized SSH keys (the runner and the VMs trust them)
+      ansible.builtin.slurp:
+        src: /root/.ssh/authorized_keys
+      register: authorized_keys_file
+      failed_when: false
+
+    - name: Keep the keys
+      ansible.builtin.set_fact:
+        ssh_keys: "{{ (authorized_keys_file.content | default('') | b64decode).splitlines() | map('trim') | select | reject('match', '#') | list }}"
+
+    - name: Check there is a key to log in with
+      ansible.builtin.assert:
+        that: ssh_keys | length > 0
+        fail_msg: Add your SSH public key to /root/.ssh/authorized_keys first, then re-run.
+        quiet: true
+
+    - name: Read the node name and address
+      ansible.builtin.set_fact:
+        pve_node: "{{ lookup('env', 'PVE_NODE') or lookup('ansible.builtin.pipe', 'hostname') }}"
+        pve_url: "{{ lookup('env', 'PVE_URL') or 'https://' + lookup('ansible.builtin.pipe', 'hostname -I').split()[0] + ':8006' }}"
+
+    # ── 1. The runner LXC ──
+    - name: Look for the runner LXC
+      ansible.builtin.command: pct status {{ ctid }}
+      register: ct_status
+      changed_when: false
+      failed_when: false
+
+    - name: Create the runner LXC
+      when: ct_status.rc != 0
+      block:
+        - name: Download the Debian template
+          ansible.builtin.command:
+            argv: [pveam, download, "{{ ct_template.split(':')[0] }}", "{{ ct_template.split('/')[-1] }}"]
+            creates: "/var/lib/vz/template/cache/{{ ct_template.split('/')[-1] }}"
+
+        - name: Create CT {{ ctid }}
+          ansible.builtin.command:
+            argv: [pct, create, "{{ ctid }}", "{{ ct_template }}",
+                   --hostname, gitops-runner, --unprivileged, "1", --features, nesting=1,
+                   --cores, "2", --memory, "2048", --swap, "512", --rootfs, "{{ ct_storage }}:16",
+                   --net0, "name=eth0,bridge={{ ct_bridge }},ip={{ ct_ip }}/24,gw={{ ct_gw }}",
+                   --nameserver, 1.1.1.1, --onboot, "1", --tags, gitops, --cmode, shell,
+                   --ssh-public-keys, /root/.ssh/authorized_keys]
+          changed_when: true
+
+    - name: Start the runner
+      ansible.builtin.command: pct start {{ ctid }}
+      when: "'running' not in ct_status.stdout"
+      changed_when: true
+
+    - name: Wait for the runner's network
+      ansible.builtin.command:
+        argv: "{{ in_ct + ['getent', 'hosts', 'deb.debian.org'] }}"
+      register: ct_dns
+      until: ct_dns.rc == 0
+      retries: 30
+      delay: 2
+      changed_when: false
+
+    # ── 2. Checkout, mise, runner setup ──
+    # A bundle of this checkout, so unpushed commits are deployable too.
+    - name: Bundle this checkout
+      ansible.builtin.command:
+        argv: [git, -C, "{{ repo_dir }}", bundle, create, /tmp/homelab.bundle, HEAD, "{{ branch }}"]
+      changed_when: false
+
+    - name: Copy it into the runner
+      ansible.builtin.command:
+        argv: [pct, push, "{{ ctid }}", /tmp/homelab.bundle, /root/homelab.bundle]
+      changed_when: false
+
+    - name: Install git, mise and the checkout in the runner
+      ansible.builtin.command:
+        argv: "{{ in_ct + ['bash', '-c', script] }}"
+        expand_argument_vars: false
+      vars:
+        script: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive PATH=/root/.local/bin:$PATH
+          command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git curl ca-certificates python3-venv >/dev/null; }
+          command -v mise >/dev/null || curl -fsSL https://mise.run | sh
+          if [ ! -d /opt/homelab/.git ]; then
+            git clone -q --branch {{ branch | quote }} /root/homelab.bundle /opt/homelab
+            git -C /opt/homelab remote set-url origin {{ repo_url | quote }}
+          fi
+          git config --global --add safe.directory '*'
+          mkdir -p /etc/homelab
+          cd /opt/homelab && mise trust -q mise.toml
+          mise install
+      changed_when: true
+
+    - name: Set up the runner (ansible/playbooks/runner.yml)
+      ansible.builtin.command:
+        argv: "{{ in_ct + ['bash', '-lc', 'cd /opt/homelab && /root/.local/bin/mise run runner-setup'] }}"
+      changed_when: true
+
+    # ── 3. Trust, token, env file ──
+    - name: Read the runner's public key
+      ansible.builtin.command:
+        argv: "{{ in_ct + ['cat', '/root/.ssh/id_ed25519_homelab.pub'] }}"
+      register: runner_pub
+      changed_when: false
+
+    # The OpenTofu provider SSHes to this host as root (disk import).
+    - name: Let the runner SSH to this host
+      ansible.builtin.lineinfile:
+        path: /root/.ssh/authorized_keys
+        line: "{{ runner_pub.stdout | trim }}"
+
+    - name: Look for the runner's env file
+      ansible.builtin.command:
+        argv: "{{ in_ct + ['test', '-s', '/etc/homelab/env'] }}"
+      register: env_file
+      changed_when: false
+      failed_when: false
+
+    - name: Create the API token and the env file
+      when: env_file.rc != 0
+      block:
+        - name: List the API tokens
+          ansible.builtin.command:
+            argv: [pveum, user, token, list, "{{ token_user }}", --output-format, json]
+          register: tokens
+          changed_when: false
+
+        - name: Stop if the token exists without an env file
+          ansible.builtin.assert:
+            that: token_id not in (tokens.stdout | from_json | map(attribute='tokenid') | list)
+            fail_msg: >-
+              Token {{ token_user }}!{{ token_id }} exists but the runner has no env file. Remove it
+              (pveum user token remove {{ token_user }} {{ token_id }}) and re-run.
+            quiet: true
+
+        # Its secret is shown once: it goes straight into the runner's env file, never printed.
+        - name: Create the API token
+          ansible.builtin.command:
+            argv: [pveum, user, token, add, "{{ token_user }}", "{{ token_id }}", --privsep, "0", --output-format, json]
+          register: token
+          changed_when: true
+          no_log: true
+
+        - name: Write /etc/homelab/env in the runner (mode 600)
+          ansible.builtin.command:
+            argv: "{{ in_ct + ['sh', '-c', 'umask 077; cat > /etc/homelab/env'] }}"
+            stdin: |-
+              PROXMOX_URL={{ pve_url }}
+              PROXMOX_NODE={{ pve_node }}
+              TF_VAR_proxmox_url={{ pve_url }}
+              TF_VAR_proxmox_node={{ pve_node }}
+              {% if base_domain %}TF_VAR_base_domain={{ base_domain }}
+              {% endif %}TF_VAR_proxmox_api_token={{ token_user }}!{{ token_id }}={{ (token.stdout | from_json).value }}
+              TF_VAR_ssh_public_keys='{{ (ssh_keys + [runner_pub.stdout | trim]) | to_json }}'
+              HOMELAB_BRANCH={{ branch }}
+          changed_when: true
+          no_log: true
+
+    # ── 4. First reconcile, then the timer ──
+    - name: First reconcile, 10 to 30 minutes (follow it with journalctl -fu homelab-reconcile in the runner)
+      ansible.builtin.command:
+        argv: "{{ in_ct + ['systemctl', 'start', 'homelab-reconcile.service'] }}"
+      register: first_run
+      changed_when: true
+      failed_when: false
+
+    - name: Stop if the first reconcile failed
+      ansible.builtin.fail:
+        msg: >-
+          The reconcile failed. `pct exec {{ ctid }} -- journalctl -u homelab-reconcile` shows why
+          (exit 2: the plan would destroy or replace something, see /opt/homelab/terraform/plan.log).
+          Fix it and re-run `mise run install`: finished steps are skipped.
+      when: first_run.rc != 0
+
+    - name: Reconcile every 10 minutes
+      ansible.builtin.command:
+        argv: "{{ in_ct + ['systemctl', 'enable', '--now', 'homelab-reconcile.timer'] }}"
+      changed_when: true
+
+    - name: What only you can do
+      ansible.builtin.debug:
+        msg:
+          - "Installed. A push to {{ branch }} is applied within 10 minutes."
+          - "OpenBao UI: https://{{ pve_url | urlsplit('hostname') }}:8200/ui/"
+          - "Root token for the first login: pct exec {{ ctid }} -- jq -r .root_token /etc/homelab/openbao-init.json"
+          - "Then, in README.md: app secrets (OpenBao: backup and restore), NetBird token (Remote access over NetBird),"
+          - "Google login (Sign in with Google) and the encrypted off-site backup (Off-site backup)."
