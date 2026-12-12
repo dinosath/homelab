@@ -186,7 +186,10 @@ External Secrets cannot read `secret/runner/*`, so apps never see the token.
 
 ### Back up
 
-On the **Proxmox host**. Nothing does this automatically.
+The nightly PBS job from `mise run configure` (docs/GETTING-STARTED.md, Step 8) backs up CT 110 and
+CT 111 with everything else, encrypted with the key in `/etc/pve/priv/storage/pbs.enc`. Keep these in
+your password manager, and nowhere else off the host: the seal key, the recovery keys from
+`openbao-init.json`, and the PBS encryption key. Without PBS, back up by hand on the **Proxmox host**:
 
 ```bash
 vzdump 111 --mode snapshot --compress zstd --storage local   # OpenBao: data and seal key
