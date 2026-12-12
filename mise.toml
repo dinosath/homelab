@@ -210,6 +210,10 @@ bash -c '. bootstrap/lib-openbao.sh
     "export BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt; exec bash"'
 '''
 
+[tasks.backup-offsite]
+description = "Run the encrypted off-site backup now (runner only; settings in OpenBao secret/runner/backup)"
+run = "bootstrap/offsite-backup.sh"
+
 [tasks.deps]
 description = "Build Helm chart dependencies for all wrapper charts"
 run = """

@@ -11,7 +11,7 @@ BRANCH="${HOMELAB_BRANCH:-main}"
 
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends git curl ca-certificates openssh-client \
-  xz-utils zstd jq unzip util-linux locales openssl >/dev/null
+  xz-utils zstd jq unzip util-linux locales openssl age rclone >/dev/null
 
 if [ ! -x /root/.local/bin/mise ]; then
   curl -fsSL https://mise.run | sh

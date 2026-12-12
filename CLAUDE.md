@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Stack
 
-Proxmox VE (bare metal) → Talos Linux VMs + Debian agent VMs via OpenTofu (bpg/proxmox + siderolabs/talos, Cilium via helm) → ArgoCD GitOps. A Debian LXC (`bootstrap/`, CT 110) runs `mise run reconcile` every 10 min to apply Git to Proxmox/Talos; see `docs/TALOS-GITOPS.md`. OpenBao runs outside the cluster in LXC 111 (`terraform/openbao/`, `bootstrap/openbao.sh`). Sections below that mention k3s, Ubuntu, Ansible playbooks or an in-cluster OpenBao are historical.
+Proxmox VE (bare metal) → Talos Linux VMs + Debian agent VMs via OpenTofu (bpg/proxmox + siderolabs/talos, Cilium via helm) → ArgoCD GitOps. A Debian LXC (`bootstrap/`, CT 110) runs `mise run reconcile` every 10 min to apply Git to Proxmox/Talos; see `docs/TALOS-GITOPS.md`. OpenBao runs outside the cluster in LXC 111 (`terraform/openbao/`, `bootstrap/openbao.sh`). The runner also uploads a nightly age-encrypted off-site archive of its keys, OpenTofu state, the PBS key and OpenBao's data via rclone (`bootstrap/offsite-backup.sh`, settings in OpenBao `secret/runner/backup`). Sections below that mention k3s, Ubuntu, Ansible playbooks or an in-cluster OpenBao are historical.
 
 IPs configured in `mise.toml` env vars and `terraform.tfvars` (both gitignored or loaded from `.env`).
 

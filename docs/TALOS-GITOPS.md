@@ -58,8 +58,8 @@ SSH key authorised on the host: it can do anything on the host. Keep the LXC pri
 3. Write `~/.kube/homelab.yaml` and `~/.talos/homelab.yaml`; install ArgoCD with
    `mise run gitops` if the cluster has none.
 
-State (`terraform/terraform.tfstate`, includes the Talos secrets) lives on the runner and
-is protected only by Proxmox backups of CT 110: add it to your backup job.
+State (`terraform/terraform.tfstate`, includes the Talos secrets) lives on the runner. Proxmox
+backups of CT 110 cover it, and so does the nightly encrypted off-site backup (README, "Off-site backup").
 
 ## Day-2
 
