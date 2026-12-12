@@ -1,0 +1,8 @@
+[Unit]
+Description=Port 8200 of this host, forwarded to OpenBao
+
+[Socket]
+ListenStream=0.0.0.0:8200
+
+[Install]
+WantedBy=sockets.target

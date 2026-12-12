@@ -1,0 +1,69 @@
+---
+# Read-only report of the home lab, run ON THE RUNNER: `mise run doctor`. The applied Git
+# commit, the last reconcile and backup, OpenBao, the cluster, and the manual steps still
+# open. Changes nothing.
+- name: Check the home lab
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo_dir: "{{ (playbook_dir ~ '/../..') | realpath }}"
+  tasks:
+    - name: Runner context
+      ansible.builtin.include_tasks: tasks/runner-context.yml
+
+    - name: Collect facts
+      ansible.builtin.command:
+        argv: [python3, -I, "{{ playbook_dir }}/files/doctor_collect.py", "{{ repo_dir }}", "{{ bao_addr }}",
+               "{{ bao_ca }}", "{{ pve_host }}", "{{ runner_key }}"]
+      register: doctor_raw
+      changed_when: false
+
+    - name: Work out the open manual steps
+      vars:
+        d: "{{ doctor_raw.stdout | from_json }}"
+      ansible.builtin.set_fact:
+        doctor: "{{ d }}"
+        doctor_todo: >-
+          {{
+            ([] if d.openbao.initialized and not d.openbao.sealed else
+              ['OpenBao is not initialised or is sealed: journalctl -u homelab-reconcile'])
+            + ([] if d.settings['runner/backup'] or not d.openbao.reachable else
+              ['Off-site backup off: create secret/runner/backup (README, Off-site backup)'])
+            + (['Last off-site backup failed: journalctl -u homelab-offsite-backup']
+                if d['homelab-offsite-backup'].result not in ['', 'success'] else [])
+            + (['Last reconcile failed: journalctl -u homelab-reconcile']
+                if d['homelab-reconcile'].result not in ['', 'success'] else [])
+            + ([] if d.settings['runner/netbird'] or not d.openbao.reachable else
+              ['NetBird off: put a NetBird API token in secret/runner/netbird (README)'])
+            + (['Once: copy `tofu -chdir=terraform/netbird output -raw vps_setup_key` to cloud-iac secret NETBIRD_SETUP_KEY (README)']
+                if d.settings['runner/netbird'] else [])
+            + ([] if d.settings['runner/google-oidc'] or not d.openbao.reachable else
+              ['Google login off: create secret/runner/google-oidc (README, Sign in with Google)'])
+            + (['PBS backups are not encrypted: no key in /etc/pve/priv/storage (homelab PR 2)']
+                if d.pbs_key.checked and not d.pbs_key.present else [])
+            + ['Keep offline copies in Bitwarden: age backup key, OpenBao seal key and init file, PBS key']
+          }}
+
+    - name: Show the report
+      vars:
+        r: "{{ doctor['homelab-reconcile'] }}"
+        b: "{{ doctor['homelab-offsite-backup'] }}"
+        bao_state: "{{ 'unreachable' if not doctor.openbao.reachable else ('sealed' if doctor.openbao.sealed else 'unsealed') }}"
+        settings: "{{ doctor.settings | dict2items | map(attribute='key') | zip(doctor.settings.values() | map('ternary', 'set', 'missing')) }}"
+        pbs: "{{ ('present' if doctor.pbs_key.present else 'MISSING') if doctor.pbs_key.checked else 'unknown (no SSH to host)' }}"
+        unhealthy: "{{ doctor.argocd.unhealthy | join(', ') or 'none' }}"
+      ansible.builtin.debug:
+        msg:
+          - "Git: applied {{ doctor.git.HEAD }} | origin/main {{ doctor.git['origin/main'] }}"
+          - "Reconcile: timer {{ r.timer }}, last run {{ r.last_run or 'never' }} ({{ r.result or '-' }})"
+          - "Off-site backup: timer {{ b.timer }}, last run {{ b.last_run or 'never' }} ({{ b.result or '-' }})"
+          - "OpenBao: {{ bao_state }} {{ doctor.openbao.version }}"
+          - "Settings in OpenBao: {{ settings | map('join', ' ') | join(', ') }}"
+          - "Google login: {{ 'applied' if doctor.google_login else 'not applied' }} | PBS key: {{ pbs }}"
+          - "Cluster: {{ doctor.nodes.ready }}/{{ doctor.nodes.total }} nodes Ready{{ '' if doctor.nodes.reachable else ' (API unreachable)' }}"
+          - "ArgoCD: {{ (doctor.argocd.total ~ ' apps, not Synced+Healthy: ' ~ unhealthy) if doctor.argocd.installed else 'not installed' }}"
+
+    - name: Show the open manual steps
+      ansible.builtin.debug:
+        msg: "{{ doctor_todo }}"

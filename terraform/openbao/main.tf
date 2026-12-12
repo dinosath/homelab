@@ -30,7 +30,7 @@ resource "proxmox_virtual_environment_download_file" "debian_ct" {
 }
 
 # Private bridge inside the host: no physical port, so the LXC has no address on the LAN.
-# bootstrap/host-network.sh adds its outbound NAT and the host's port 8200 forward.
+# ansible/playbooks/reconcile.yml adds its outbound NAT and the host's port 8200 forward.
 resource "proxmox_virtual_environment_network_linux_bridge" "openbao" {
   node_name = var.proxmox_node
   name      = var.openbao_bridge
