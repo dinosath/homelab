@@ -141,6 +141,9 @@ main() {
   fi
   unset nb_token
 
+  # Sign in with Google for OpenBao and Proxmox, once secret/runner/google-oidc exists.
+  bootstrap/google-login.sh || log "Google login setup failed (see above); will retry next run"
+
   if ! kubectl get namespace argocd >/dev/null 2>&1; then
     # The Applications in kubernetes/apps track `main`; bootstrapping from another
     # branch would deploy a different tree than the one just applied.

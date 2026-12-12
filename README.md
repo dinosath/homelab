@@ -218,6 +218,31 @@ address, the `PAPERCLIP_HOME_LAB_HOST` secret in cloud-iac. NetBird's default `A
 lets every peer reach every other one; disable or narrow it in the dashboard if you want
 the agents reachable from the VPS only.
 
+### Sign in with Google
+
+OpenBao and Proxmox log you in with your Google account (`bootstrap/google-login.sh`, run by
+`reconcile`), with no login server of our own. The NetBird SSO in front of them is the first gate:
+sign in to NetBird with the same Google account and only you get as far as the login page.
+
+Google accepts only redirect addresses on a real domain, so this works at the NetBird names
+(`https://vault.<node>.nb.<base_domain>`, your Proxmox NetBird URL), not at the LAN IPs, where the
+usual logins keep working. Keep the root token and `root@pam` as the way in when Google can't be reached.
+
+1. [Google Cloud Console](https://console.cloud.google.com/apis/credentials): create a project, set
+   up the OAuth consent screen (External; add your address as a test user), then **Create
+   credentials → OAuth client ID → Web application** with these **Authorized redirect URIs**:
+   - `https://vault.<node>.nb.<base_domain>/ui/vault/auth/oidc/oidc/callback`
+   - `http://localhost:8250/oidc/callback` (for `bao login -method=oidc` from a laptop)
+   - your Proxmox NetBird URL, exactly as the browser shows it, without a path, e.g. `https://proxmox.<node>.nb.<base_domain>`
+2. In OpenBao create `secret/runner/google-oidc` with `client_id`, `client_secret` and
+   `admin_emails` (your Google address; several separated by commas). Every address listed gets
+   **full admin** in both.
+3. Within 10 minutes: in the OpenBao UI choose method **OIDC** and *Sign in with OIDC Provider*;
+   on Proxmox choose realm **google**.
+
+Removing an address from `admin_emails` locks it out of OpenBao at the next run. In Proxmox, also
+delete the user `<address>@google` (Datacenter → Permissions → Users).
+
 ### Back up
 
 The nightly [off-site backup](#off-site-backup) copies OpenBao's data, the seal key and the
