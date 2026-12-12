@@ -38,6 +38,21 @@ netbird_apply() {
   rm -f terraform/netbird/tfplan
 }
 
+# Join every agent VM to NetBird (group paperclip-agents, see terraform/netbird/paperclip.tf).
+# The runner's key is in the VMs' cloud-init, so it logs in as debian. A VM that is off or
+# not booted yet is retried next run.
+netbird_agents() {
+  local key name ip
+  key=$(tofu -chdir=terraform/netbird output -raw agent_setup_key 2>/dev/null) || return 0
+  [ -n "$key" ] || return 0
+  tofu -chdir=terraform output -json agent_vms | jq -r 'to_entries[] | "\(.key) \(.value)"' |
+    while read -r name ip; do
+      { printf 'NB_SETUP_KEY=%q\n' "$key"; cat bootstrap/netbird-agent.sh; } |
+        ssh "${HOST_SSH[@]}" "debian@$ip" sudo bash -s -- "${TF_VAR_netbird_management_url:-}" \
+        || log "NetBird enrollment of $name ($ip) failed; will retry next run"
+    done
+}
+
 main() {
   cd "$(dirname "$0")/.."
 
@@ -117,7 +132,11 @@ main() {
   if [ -n "$nb_token" ] && [ -z "${TF_VAR_base_domain:-}" ]; then
     log "NetBird token present but TF_VAR_base_domain is not set in .env: skipping NetBird"
   elif [ -n "$nb_token" ]; then
-    (export TF_VAR_netbird_token="$nb_token"; netbird_apply) || log "NetBird apply failed (see above); will retry next run"
+    if (export TF_VAR_netbird_token="$nb_token"; netbird_apply); then
+      netbird_agents
+    else
+      log "NetBird apply failed (see above); will retry next run"
+    fi
   fi
   unset nb_token
 
