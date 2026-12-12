@@ -1,0 +1,53 @@
+---
+# First half of `mise run reconcile`: fast-forward the runner's checkout to
+# origin/$HOMELAB_BRANCH (default main). A separate playbook, so the reconcile playbook that
+# runs next is read from the new commit. HOMELAB_NO_PULL=1 skips it.
+- name: Pull the homelab repo
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo_dir: "{{ (playbook_dir ~ '/../..') | realpath }}"
+    branch: "{{ lookup('env', 'HOMELAB_BRANCH') | default('main', true) }}"
+  tasks:
+    - name: Skip when asked to
+      ansible.builtin.meta: end_play
+      when: lookup('env', 'HOMELAB_NO_PULL') | length > 0
+
+    - name: Fetch
+      ansible.builtin.command:
+        argv: [git, fetch, --quiet, origin, "{{ branch }}"]
+        chdir: "{{ repo_dir }}"
+      changed_when: false
+
+    - name: Check out the branch
+      ansible.builtin.command:
+        argv: [git, checkout, --quiet, "{{ branch }}"]
+        chdir: "{{ repo_dir }}"
+      register: checkout
+      changed_when: false
+      failed_when: false
+
+    - name: Create the branch from origin
+      ansible.builtin.command:
+        argv: [git, checkout, --quiet, -B, "{{ branch }}", "origin/{{ branch }}"]
+        chdir: "{{ repo_dir }}"
+      changed_when: true
+      when: checkout.rc != 0
+
+    - name: Fast-forward to origin
+      ansible.builtin.command:
+        argv: [git, merge, --ff-only, --quiet, "origin/{{ branch }}"]
+        chdir: "{{ repo_dir }}"
+      changed_when: false
+
+    - name: Show the commit
+      ansible.builtin.command:
+        argv: [git, log, -1, --format=%h %s]
+        chdir: "{{ repo_dir }}"
+      register: head
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "at {{ head.stdout }}"

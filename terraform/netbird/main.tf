@@ -1,6 +1,6 @@
 # Access to OpenBao over NetBird. OpenBao is reached through port 8200 of the Proxmox host,
 # which is already a NetBird peer: no Network or route needed, only a policy
-# (openbao-users -> that peer, TCP 8200). Own state; applied by bootstrap/reconcile.sh once a
+# (openbao-users -> that peer, TCP 8200). Own state; applied by `mise run reconcile` once a
 # NetBird token is stored in OpenBao.
 terraform {
   required_version = ">= 1.5.0"

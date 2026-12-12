@@ -107,11 +107,11 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/ansible-galaxy" collection install -r ansible/requirements.yml
 
-      - run: ansible-lint ansible/playbooks/proxmox.yml ansible/playbooks/install.yml ansible/playbooks/runner.yml ansible/playbooks/backup.yml ansible/playbooks/google-login.yml
+      - run: ansible-lint ansible/playbooks/proxmox.yml ansible/playbooks/install.yml ansible/playbooks/runner.yml ansible/playbooks/backup.yml ansible/playbooks/google-login.yml ansible/playbooks/pull.yml ansible/playbooks/reconcile.yml ansible/playbooks/doctor.yml
 
       - run: ansible-playbook -i ansible/inventory.yml --syntax-check ansible/playbooks/proxmox.yml
 
-      - run: ansible-playbook -i localhost, --syntax-check ansible/playbooks/install.yml ansible/playbooks/runner.yml ansible/playbooks/backup.yml ansible/playbooks/google-login.yml
+      - run: ansible-playbook -i localhost, --syntax-check ansible/playbooks/install.yml ansible/playbooks/runner.yml ansible/playbooks/backup.yml ansible/playbooks/google-login.yml ansible/playbooks/pull.yml ansible/playbooks/reconcile.yml ansible/playbooks/doctor.yml
 
   repo:
     runs-on: ubuntu-latest

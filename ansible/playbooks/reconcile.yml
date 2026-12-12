@@ -1,0 +1,311 @@
+---
+# GitOps reconcile for Proxmox + Talos, run every 10 minutes by homelab-reconcile.timer on the
+# runner (CT 110) through `mise run reconcile`, after playbooks/pull.yml fast-forwarded the
+# checkout. ArgoCD then reconciles everything inside the cluster from the same repo.
+#
+#   1. the runner's own setup (playbooks/runner.yml)
+#   2. terraform/: plan, and apply unless it destroys or replaces something
+#      (touch /etc/homelab/allow-destroy to allow ONE such apply; the flag is consumed)
+#   3. kubeconfig/talosconfig; terraform/openbao (never destroyed)
+#   4. Proxmox host: outbound NAT and port 8200 forward for OpenBao's private bridge
+#   5. OpenBao in CT 111 (bootstrap/openbao.sh)
+#   6. NetBird (terraform/netbird) once a token is in OpenBao, and every agent VM joins it
+#   7. Google login (playbooks/google-login.yml)
+#   8. ArgoCD, if the cluster has none yet
+#
+# Steps 2 and 3 stop the run when they fail. Steps 1 and 4 to 7 report a failure and the
+# run goes on; they are retried in 10 minutes.
+
+- name: Runner setup and infrastructure
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    repo_dir: "{{ (playbook_dir ~ '/../..') | realpath }}"
+    allow_destroy_flag: "{{ lookup('env', 'HOMELAB_ALLOW_DESTROY_FLAG') | default('/etc/homelab/allow-destroy', true) }}"
+  tasks:
+    # Older runners' units hid Ansible from mise; the playbooks need it.
+    - name: Runner setup (playbooks/runner.yml)
+      ansible.builtin.command:
+        argv: [ansible-playbook, -i, "localhost,", playbooks/runner.yml]
+        chdir: "{{ repo_dir }}/ansible"
+      environment:
+        MISE_DISABLE_TOOLS: ""
+      register: runner_setup
+      changed_when: "'changed=0' not in runner_setup.stdout"
+      failed_when: false
+
+    - name: Report a failed runner setup
+      ansible.builtin.debug:
+        msg: "runner setup failed (mise run runner-setup); continuing: {{ runner_setup.stdout_lines[-15:] }}"
+      when: runner_setup.rc != 0
+
+    - name: Runner context
+      ansible.builtin.include_tasks: tasks/runner-context.yml
+
+    - name: Cluster VMs, Talos and Cilium (terraform/)
+      ansible.builtin.include_tasks: tasks/tofu-apply.yml
+      vars:
+        tofu_dir: terraform
+        allow_flag: "{{ allow_destroy_flag }}"
+
+    - name: Write kubeconfig and talosconfig
+      ansible.builtin.command:
+        argv: [mise, run, kubeconfig]
+        chdir: "{{ repo_dir }}"
+      changed_when: false
+
+    # OpenBao has its own state, so a cluster rebuild can never take it along.
+    - name: OpenBao LXC (terraform/openbao)
+      ansible.builtin.include_tasks: tasks/tofu-apply.yml
+      vars:
+        tofu_dir: terraform/openbao
+
+- name: Proxmox host network for OpenBao
+  hosts: pve
+  gather_facts: false
+  ignore_unreachable: true
+  vars:
+    openbao_ip: "{{ hostvars.localhost.openbao_ip }}"
+    openbao_subnet: 10.10.10.0/24
+  tasks:
+    - name: NAT and port 8200 forward
+      block:
+        - name: Allow IPv4 forwarding
+          ansible.builtin.copy:
+            content: "net.ipv4.ip_forward = 1\n"
+            dest: /etc/sysctl.d/90-homelab-openbao.conf
+            mode: "0644"
+          register: host_sysctl
+
+        - name: Apply the sysctl
+          ansible.builtin.command:
+            argv: [sysctl, -q, -p, /etc/sysctl.d/90-homelab-openbao.conf]
+          changed_when: host_sysctl is changed
+
+        - name: Install the NAT and forward units
+          ansible.builtin.template:
+            src: "templates/{{ item }}.j2"
+            dest: "/etc/systemd/system/{{ item }}"
+            mode: "0644"
+          loop:
+            - homelab-openbao-nat.service
+            - homelab-openbao.socket
+            - homelab-openbao.service
+          register: host_units
+
+        - name: Restart the forward after a change  # noqa: no-handler
+          when: host_units is changed
+          block:
+            - name: Reload systemd
+              ansible.builtin.systemd_service:
+                daemon_reload: true
+
+            - name: Stop the old forward
+              ansible.builtin.systemd_service:
+                name: "{{ item }}"
+                state: stopped
+              loop: [homelab-openbao.service, homelab-openbao.socket]
+              failed_when: false
+
+            - name: Restart NAT
+              ansible.builtin.systemd_service:
+                name: homelab-openbao-nat.service
+                state: restarted
+
+        - name: Keep NAT and the forward on
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            enabled: true
+            state: started
+          loop: [homelab-openbao-nat.service, homelab-openbao.socket]
+      rescue:
+        - name: Report
+          ansible.builtin.debug:
+            msg: host network setup failed (see above); will retry next run
+
+- name: OpenBao, NetBird and Google login
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo_dir: "{{ (playbook_dir ~ '/../..') | realpath }}"
+  tasks:
+    - name: OpenBao in its LXC (bootstrap/openbao.sh)
+      ansible.builtin.command:
+        argv: [bootstrap/openbao.sh]
+        chdir: "{{ repo_dir }}"
+      register: openbao_setup
+      changed_when: openbao_setup.stdout | length > 0
+      failed_when: false
+
+    - name: Report a failed OpenBao setup
+      ansible.builtin.debug:
+        msg: "openbao setup failed; will retry next run: {{ (openbao_setup.stdout_lines + openbao_setup.stderr_lines)[-15:] }}"
+      when: openbao_setup.rc != 0
+
+    # The only NetBird input is an API token in OpenBao: secret/runner/netbird, key `token`.
+    - name: NetBird settings
+      ansible.builtin.include_tasks: tasks/openbao-read.yml
+      vars:
+        bao_path: runner/netbird
+
+    - name: Pick the NetBird token
+      ansible.builtin.set_fact:
+        netbird_token: "{{ lookup('env', 'TF_VAR_netbird_token') or bao_secret.token | default('') }}"
+      no_log: true
+
+    - name: Report a missing base domain
+      ansible.builtin.debug:
+        msg: NetBird token present but TF_VAR_base_domain is not set in .env; skipping NetBird
+      when: netbird_token | length > 0 and lookup('env', 'TF_VAR_base_domain') | length == 0
+
+    - name: NetBird groups, policies and setup keys (terraform/netbird)
+      when: netbird_token | length > 0 and lookup('env', 'TF_VAR_base_domain') | length > 0
+      environment:
+        TF_VAR_netbird_token: "{{ netbird_token }}"
+      block:
+        - name: Apply terraform/netbird
+          ansible.builtin.include_tasks: tasks/tofu-apply.yml
+          vars:
+            tofu_dir: terraform/netbird
+
+        - name: Read the agent setup key
+          ansible.builtin.command:
+            argv: [tofu, -chdir=terraform/netbird, output, -raw, agent_setup_key]
+            chdir: "{{ repo_dir }}"
+          register: agent_key
+          changed_when: false
+          no_log: true
+
+        - name: Read the agent VMs
+          ansible.builtin.command:
+            argv: [tofu, -chdir=terraform, output, -json, agent_vms]
+            chdir: "{{ repo_dir }}"
+          register: agent_vms
+          changed_when: false
+
+        # The runner's key is in the VMs' cloud-init, so it logs in as debian.
+        - name: Add the agent VMs
+          ansible.builtin.add_host:
+            name: "{{ item.key }}"
+            groups: netbird_agents
+            ansible_host: "{{ item.value }}"
+            ansible_user: debian
+            ansible_become: true
+            ansible_ssh_private_key_file: "{{ runner_key }}"
+            ansible_python_interpreter: /usr/bin/python3
+            nb_setup_key: "{{ agent_key.stdout }}"
+          loop: "{{ agent_vms.stdout | from_json | dict2items }}"
+          loop_control:
+            label: "{{ item.key }}"
+          changed_when: false
+      rescue:
+        - name: Report
+          ansible.builtin.debug:
+            msg: NetBird apply failed (see above); will retry next run
+
+    - name: Google login (playbooks/google-login.yml)
+      ansible.builtin.command:
+        argv: [ansible-playbook, -i, "localhost,", playbooks/google-login.yml]
+        chdir: "{{ repo_dir }}/ansible"
+      register: google_login
+      changed_when: "'changed=0' not in google_login.stdout"
+      failed_when: false
+
+    - name: Report a failed Google login setup
+      ansible.builtin.debug:
+        msg: "Google login setup failed (mise run google-login); will retry next run: {{ google_login.stdout_lines[-15:] }}"
+      when: google_login.rc != 0
+
+# Each agent VM joins NetBird (group paperclip-agents, terraform/netbird/paperclip.tf). A VM
+# that is off or not booted yet is retried next run; a peer already logged in is left alone.
+- name: Agent VMs join NetBird
+  hosts: netbird_agents
+  gather_facts: false
+  ignore_unreachable: true
+  vars:
+    netbird_management_url: "{{ lookup('env', 'TF_VAR_netbird_management_url') }}"
+  tasks:
+    - name: NetBird client
+      block:
+        - name: Add the NetBird package key
+          ansible.builtin.get_url:
+            url: https://pkgs.netbird.io/debian/public.key
+            dest: /usr/share/keyrings/netbird.asc
+            mode: "0644"
+
+        - name: Add the NetBird apt repository
+          ansible.builtin.copy:
+            content: "deb [signed-by=/usr/share/keyrings/netbird.asc] https://pkgs.netbird.io/debian stable main\n"
+            dest: /etc/apt/sources.list.d/netbird.list
+            mode: "0644"
+
+        - name: Install NetBird
+          ansible.builtin.apt:
+            name: netbird
+            update_cache: true
+
+        - name: Install the NetBird service
+          ansible.builtin.command:
+            argv: [netbird, service, install]
+            creates: /etc/systemd/system/netbird.service
+
+        - name: Keep NetBird running
+          ansible.builtin.systemd_service:
+            name: netbird.service
+            enabled: true
+            state: started
+
+        - name: Read the NetBird status
+          ansible.builtin.command:
+            argv: [netbird, status]
+          register: nb_status
+          changed_when: false
+          failed_when: false
+          retries: 15
+          delay: 1
+          until: nb_status.rc == 0 or 'NeedsLogin' in (nb_status.stdout ~ nb_status.stderr)
+
+        - name: Join with the setup key
+          ansible.builtin.command:
+            argv: "{{ ['netbird', 'up'] + (['--management-url', netbird_management_url] if netbird_management_url else []) }}"
+          environment:
+            NB_SETUP_KEY: "{{ nb_setup_key }}"
+          when: "'NeedsLogin' in (nb_status.stdout ~ nb_status.stderr)"
+          changed_when: true
+          no_log: true
+      rescue:
+        - name: Report
+          ansible.builtin.debug:
+            msg: "NetBird enrollment of {{ inventory_hostname }} failed; will retry next run"
+
+- name: ArgoCD bootstrap
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo_dir: "{{ (playbook_dir ~ '/../..') | realpath }}"
+    branch: "{{ lookup('env', 'HOMELAB_BRANCH') | default('main', true) }}"
+  tasks:
+    - name: Look for ArgoCD
+      ansible.builtin.command:
+        argv: [kubectl, get, namespace, argocd]
+      register: argocd_ns
+      changed_when: false
+      failed_when: false
+
+    # The Applications in kubernetes/apps track main; bootstrapping from another branch would
+    # deploy a different tree than the one just applied.
+    - name: Report a skipped bootstrap
+      ansible.builtin.debug:
+        msg: "no ArgoCD yet, but branch is {{ branch }} (apps track main): skipping bootstrap"
+      when: argocd_ns.rc != 0 and branch != 'main'
+
+    - name: Bootstrap ArgoCD
+      ansible.builtin.command:
+        argv: [mise, run, gitops]
+        chdir: "{{ repo_dir }}"
+      when: argocd_ns.rc != 0 and branch == 'main'
+      changed_when: true
