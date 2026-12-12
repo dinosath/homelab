@@ -103,6 +103,30 @@
       changed_when: true
       no_log: true
 
+    # Client-side encryption: without it every backup of CT 110/111 holds the OpenBao data
+    # and the seal key that opens it, readable by anyone with access to the PBS datastore.
+    # PVE keeps the key in /etc/pve/priv/storage/<id>.enc, on the host only: if the host
+    # dies without a copy of it, the backups cannot be restored. Copy it to your password
+    # manager (see docs/GETTING-STARTED.md, Step 8).
+    - name: Check for the PBS encryption key
+      ansible.builtin.stat:
+        path: "/etc/pve/priv/storage/{{ pbs_storage_id }}.enc"
+      register: pbs_encryption_key
+
+    - name: Generate the PBS encryption key
+      ansible.builtin.command:
+        argv: [pvesm, set, "{{ pbs_storage_id }}", --encryption-key, autogen]
+      when: not pbs_encryption_key.stat.exists
+      changed_when: true
+
+    - name: Remind to save the new PBS encryption key
+      ansible.builtin.debug:
+        msg: >-
+          A PBS encryption key was generated. Save it NOW in your password manager:
+          cat /etc/pve/priv/storage/{{ pbs_storage_id }}.enc on the Proxmox host.
+          Without it no backup made from tonight on can be restored.
+      when: not pbs_encryption_key.stat.exists
+
     - name: Read backup jobs
       ansible.builtin.command: pvesh get /cluster/backup --output-format json
       register: pve_backup_jobs
