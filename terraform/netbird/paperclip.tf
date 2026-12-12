@@ -1,5 +1,5 @@
 # Paperclip (on the cloud-iac VPS) SSHes to the agent VMs over NetBird. Each agent VM is
-# its own NetBird peer, enrolled by bootstrap/reconcile.sh with agent_setup_key below; the
+# its own NetBird peer, enrolled by ansible/playbooks/reconcile.yml with agent_setup_key below; the
 # VPS joins with paperclip_control_setup_key. Only TCP 22, only VPS -> agents.
 
 # Agent VMs land here through the setup key's auto_groups.
@@ -46,14 +46,31 @@ resource "netbird_setup_key" "agents" {
   expiry_seconds = 0
 }
 
-# For the VPS, used once by hand: `tofu -chdir=terraform/netbird output -raw
-# paperclip_control_setup_key` on the runner (see README). Expires after 30 days if unused.
+# Superseded by netbird_setup_key.vps below; kept because reconcile never deletes. Its
+# one-off key expires 30 days after creation. Remove it together with its output by hand.
 resource "netbird_setup_key" "paperclip_control" {
   name           = "paperclip VPS"
   type           = "one-off"
   auto_groups    = [netbird_group.paperclip_control.id]
   ephemeral      = false
   expiry_seconds = 2592000
+}
+
+# For the VPS: cloud-iac's `netbird` Ansible role joins with it (production secret
+# NETBIRD_SETUP_KEY), also after a rebuild, so it is reusable. It only grants membership of
+# paperclip-control, which reaches nothing but the agents' TCP 22. Doesn't expire: if it
+# leaks, revoke it in the dashboard and `tofu state rm netbird_setup_key.vps` for a new one.
+resource "netbird_setup_key" "vps" {
+  name           = "cloud-iac VPS"
+  type           = "reusable"
+  auto_groups    = [netbird_group.paperclip_control.id]
+  ephemeral      = false
+  expiry_seconds = 0
+}
+
+output "vps_setup_key" {
+  value     = netbird_setup_key.vps.key
+  sensitive = true
 }
 
 output "agent_setup_key" {
