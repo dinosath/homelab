@@ -54,10 +54,10 @@ Infrastructure-as-code managed homelab. Single mini PC today, multi-node tomorro
 **Install** on a fresh Proxmox VE host, as root:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dinosath/homelab/main/bootstrap/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/dinosath/homelab/main/bootstrap/install.sh | sh
 ```
 
-It creates the GitOps runner, provisions everything and turns on the 10-minute reconcile; the
+That installs mise and runs `mise run install` (Ansible, `ansible/playbooks/install.yml`). It creates the GitOps runner, provisions everything and turns on the 10-minute reconcile; the
 end of its output lists the few secrets only you can add. Then set up the
 [off-site backup](#off-site-backup).
 
@@ -220,8 +220,8 @@ the agents reachable from the VPS only.
 
 ### Sign in with Google
 
-OpenBao and Proxmox log you in with your Google account (`bootstrap/google-login.sh`, run by
-`reconcile`), with no login server of our own. The NetBird SSO in front of them is the first gate:
+OpenBao and Proxmox log you in with your Google account (`mise run google-login`, the Ansible
+playbook `ansible/playbooks/google-login.yml`, which `reconcile` runs), with no login server of our own. The NetBird SSO in front of them is the first gate:
 sign in to NetBird with the same Google account and only you get as far as the login page.
 
 Google accepts only redirect addresses on a real domain, so this works at the NetBird names
@@ -285,8 +285,8 @@ Check afterwards: `bao status` (in `vault-shell`) shows `Initialized true`, `Sea
 
 Every night at 03:30 (after the 02:00 PBS job) the runner builds one archive of everything a
 rebuild from scratch needs, encrypts it with [age](https://age-encryption.org) and uploads it
-with [rclone](https://rclone.org) (`bootstrap/offsite-backup.sh`, timer
-`homelab-offsite-backup.timer`, which `reconcile` installs and enables):
+with [rclone](https://rclone.org) (`mise run backup`, the Ansible playbook `ansible/playbooks/backup.yml`;
+timer `homelab-offsite-backup.timer`, which `mise run runner-setup` installs and enables):
 
 | In the archive | Why |
 |---|---|
@@ -322,7 +322,7 @@ On your laptop:
 
    From the CLI: `bao kv put secret/runner/backup age_recipient=age1... remote=gdrive:homelab-backups rclone_conf=@rclone.conf`.
 4. On the runner, run it once and look for `uploaded homelab-<date>.tar.zst.age`:
-   `cd /opt/homelab && /root/.local/bin/mise run backup-offsite`
+   `cd /opt/homelab && /root/.local/bin/mise run backup`
 
 Old archives are deleted after `keep_days` (Google Drive keeps them in its trash for 30 more days).
 
@@ -333,13 +333,17 @@ On any machine with `age`, `rclone` and `zstd`, and the private key from Bitward
 ```bash
 rclone copy gdrive:homelab-backups/homelab-<date>.tar.zst.age .
 age -d -i homelab-backup.agekey homelab-<date>.tar.zst.age | zstd -d | tar -xf -
-ls homelab-backup/   # runner/  proxmox/  openbao/  MANIFEST: one tar per item in the table above
+ls homelab-backup/   # runner/runner.tar  proxmox/*.enc  openbao/data.tar  MANIFEST
 ```
 
-Then put the pieces back: `runner/etc-homelab.tar` and `runner/ssh.tar` on a new runner (extract at
-`/`) **before its first reconcile**, `runner/tfstate.tar` in `/opt/homelab`, `proxmox/pbs-keys.tar`
-in `/etc/pve/priv/storage/` on the host (then the PBS backups restore as usual), and
-`openbao/data.tar` in `/var/lib/openbao/` of CT 111 with OpenBao stopped.
+Then put the pieces back:
+- `runner/runner.tar` holds `/etc/homelab`, the runner's SSH key and the OpenTofu states (under
+  `opt/homelab/terraform/`). Extract it at `/` in the runner **before its first reconcile**
+  (`tar -C / -xf runner.tar`). On a brand-new Proxmox host, also create a new API token and put it in
+  `/etc/homelab/env`: the old one belonged to the old host.
+- `proxmox/*.enc` goes to `/etc/pve/priv/storage/` on the host; the PBS backups then restore as usual.
+- `openbao/data.tar` goes to `/var/lib/openbao/` in CT 111, with OpenBao stopped
+  (`tar -C /var/lib/openbao -xf data.tar`, then `systemctl start openbao`).
 
 ## Design Principles
 

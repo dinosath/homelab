@@ -210,9 +210,29 @@ bash -c '. bootstrap/lib-openbao.sh
     "export BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt; exec bash"'
 '''
 
-[tasks.backup-offsite]
-description = "Run the encrypted off-site backup now (runner only; settings in OpenBao secret/runner/backup)"
-run = "bootstrap/offsite-backup.sh"
+# ══════════════════════════════════════
+# Install, runner, backup, Google login (Ansible, ansible/playbooks/)
+# ══════════════════════════════════════
+
+[tasks.install]
+description = "Install the homelab: run as root ON THE PROXMOX HOST (bootstrap/install.sh does it for a fresh host)"
+dir = "{{config_root}}/ansible"
+run = "ansible-playbook -i localhost, playbooks/install.yml"
+
+[tasks.runner-setup]
+description = "Runner only: packages, SSH key, systemd units and timers (reconcile runs it too)"
+dir = "{{config_root}}/ansible"
+run = "ansible-playbook -i localhost, playbooks/runner.yml"
+
+[tasks.backup]
+description = "Runner only: encrypted off-site backup now (settings in OpenBao secret/runner/backup)"
+dir = "{{config_root}}/ansible"
+run = "ansible-playbook -i localhost, playbooks/backup.yml"
+
+[tasks.google-login]
+description = "Runner only: Google login for OpenBao and Proxmox (settings in OpenBao secret/runner/google-oidc)"
+dir = "{{config_root}}/ansible"
+run = "ansible-playbook -i localhost, playbooks/google-login.yml"
 
 [tasks.deps]
 description = "Build Helm chart dependencies for all wrapper charts"

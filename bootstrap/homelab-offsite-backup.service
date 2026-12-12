@@ -9,5 +9,5 @@ WorkingDirectory=/opt/homelab
 EnvironmentFile=/etc/homelab/env
 Environment=HOME=/root
 Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/opt/homelab/bootstrap/offsite-backup.sh
+ExecStart=/root/.local/bin/mise run backup
 TimeoutStartSec=1h

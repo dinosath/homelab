@@ -12,6 +12,16 @@ set -euo pipefail
 # Everything runs inside main(): bash parses a whole function before executing it, so
 # the `git merge` below can replace this very file without confusing the running shell
 # (a plain top-level script is read incrementally and would resume at stale offsets).
+# A field of a runner-only secret in OpenBao; empty if absent. External Secrets is denied
+# secret/runner/*. The root token travels on stdin, never in an argument list.
+openbao_field() {
+  local init=/etc/homelab/openbao-init.json
+  [ -r "$init" ] || return 0
+  jq -r .root_token "$init" | ssh "${CT_SSH[@]}" "root@$OPENBAO_IP" \
+    "read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
+     bao kv get -mount=secret -field=$2 $1" 2>/dev/null || true
+}
+
 netbird_apply() {
   local rc=0
   tofu -chdir=terraform/netbird init -input=false >/dev/null || return 1
@@ -26,21 +36,6 @@ netbird_apply() {
     *) cat terraform/netbird/plan.log; return 1 ;;
   esac
   rm -f terraform/netbird/tfplan
-}
-
-# Join every agent VM to NetBird (group paperclip-agents, see terraform/netbird/paperclip.tf).
-# The runner's key is in the VMs' cloud-init, so it logs in as debian. A VM that is off or
-# not booted yet is retried next run.
-netbird_agents() {
-  local key name ip
-  key=$(tofu -chdir=terraform/netbird output -raw agent_setup_key 2>/dev/null) || return 0
-  [ -n "$key" ] || return 0
-  tofu -chdir=terraform output -json agent_vms | jq -r 'to_entries[] | "\(.key) \(.value)"' |
-    while read -r name ip; do
-      { printf 'NB_SETUP_KEY=%q\n' "$key"; cat bootstrap/netbird-agent.sh; } |
-        ssh "${HOST_SSH[@]}" "debian@$ip" sudo bash -s -- "${TF_VAR_netbird_management_url:-}" \
-        || log "NetBird enrollment of $name ($ip) failed; will retry next run"
-    done
 }
 
 main() {
@@ -62,25 +57,10 @@ main() {
     HOMELAB_NO_PULL=1 exec bootstrap/reconcile.sh
   fi
 
-  # Keep the installed systemd units equal to the repo's.
-  local unit synced=0
-  for unit in homelab-reconcile.service homelab-reconcile.timer; do
-    [ -e "/etc/systemd/system/$unit" ] || continue
-    cmp -s "bootstrap/$unit" "/etc/systemd/system/$unit" && continue
-    install -m 644 "bootstrap/$unit" "/etc/systemd/system/$unit"; synced=1
-  done
-  if [ "$synced" = 1 ]; then systemctl daemon-reload; log "systemd units updated"; fi
-  # The off-site backup timer is always on: the job does nothing until secret/runner/backup is set.
-  if [ -d /run/systemd/system ]; then
-    synced=0
-    for unit in homelab-offsite-backup.service homelab-offsite-backup.timer; do
-      cmp -s "bootstrap/$unit" "/etc/systemd/system/$unit" && continue
-      install -m 644 "bootstrap/$unit" "/etc/systemd/system/$unit"; synced=1
-    done
-    if [ "$synced" = 1 ]; then systemctl daemon-reload; log "off-site backup units updated"; fi
-    systemctl is-enabled --quiet homelab-offsite-backup.timer \
-      || systemctl enable --now --quiet homelab-offsite-backup.timer
-  fi
+  # The runner's own setup (packages, systemd units, timers): ansible/playbooks/runner.yml.
+  # Older runners' units hid Ansible from mise; the playbooks need it.
+  unset MISE_DISABLE_TOOLS
+  mise run runner-setup || log "runner setup failed (mise run runner-setup); continuing"
 
   cd terraform
   tofu init -input=false >/dev/null
@@ -133,16 +113,12 @@ main() {
   if [ -n "$nb_token" ] && [ -z "${TF_VAR_base_domain:-}" ]; then
     log "NetBird token present but TF_VAR_base_domain is not set in .env: skipping NetBird"
   elif [ -n "$nb_token" ]; then
-    if (export TF_VAR_netbird_token="$nb_token"; netbird_apply); then
-      netbird_agents
-    else
-      log "NetBird apply failed (see above); will retry next run"
-    fi
+    (export TF_VAR_netbird_token="$nb_token"; netbird_apply) || log "NetBird apply failed (see above); will retry next run"
   fi
   unset nb_token
 
   # Sign in with Google for OpenBao and Proxmox, once secret/runner/google-oidc exists.
-  bootstrap/google-login.sh || log "Google login setup failed (see above); will retry next run"
+  mise run google-login || log "Google login setup failed (mise run google-login); will retry next run"
 
   if ! kubectl get namespace argocd >/dev/null 2>&1; then
     # The Applications in kubernetes/apps track `main`; bootstrapping from another

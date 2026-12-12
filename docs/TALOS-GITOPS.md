@@ -16,7 +16,8 @@ Everything below is driven from this repo. Two reconcilers, one source of truth:
 
 | Layer | Declared in | Reconciled by |
 |-------|-------------|---------------|
-| Runner LXC | `bootstrap/create-runner.sh` | run once on the Proxmox host |
+| Runner LXC | `ansible/playbooks/install.yml` (`mise run install`) | run once on the Proxmox host |
+| Runner's own setup | `ansible/playbooks/runner.yml` (`mise run runner-setup`) | runner: every reconcile |
 | VMs, Talos config, bootstrap, Cilium | `terraform/` | runner: `bootstrap/reconcile.sh` |
 | Cluster apps | `kubernetes/apps/` | ArgoCD (app-of-apps) |
 
@@ -39,18 +40,18 @@ All overridable in `terraform/variables.tf` (`talos_*_ips`, `agent_ips`, ...). S
 On the Proxmox host, as root, one command (your SSH key must be in `/root/.ssh/authorized_keys`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dinosath/homelab/main/bootstrap/install.sh | bash
-# settings go in front of `bash`, e.g. BASE_DOMAIN=example.com CT_IP=192.168.1.160
+curl -fsSL https://raw.githubusercontent.com/dinosath/homelab/main/bootstrap/install.sh | sh
+# settings go in front of `sh`, e.g. BASE_DOMAIN=example.com CT_IP=192.168.1.160
 ```
 
-`bootstrap/install.sh` runs the three steps below and is safe to re-run. By hand, in a checkout of this repo:
-
-```bash
-apt install jq
-bootstrap/create-runner.sh          # LXC, toolchain, API token, SSH key, /etc/homelab/env
-pct exec 110 -- bash -lc 'cd /opt/homelab && mise run reconcile'     # first apply
-pct exec 110 -- systemctl enable --now homelab-reconcile.timer       # then every 10 min
-```
+`bootstrap/install.sh` only installs git and mise and clones the repo to `/root/homelab`; then it runs
+`mise run install`, the Ansible playbook `ansible/playbooks/install.yml`. From a checkout you
+already have, run `mise run install` yourself. The playbook is safe to re-run: it creates the runner
+LXC, gives it this checkout (as a git bundle, so unpushed commits work), installs mise and runs
+`mise run runner-setup` inside it, creates the API token and `/etc/homelab/env`, runs the first
+reconcile and turns on the 10-minute timer. Settings (all optional): `CTID`, `CT_IP`, `CT_GW`,
+`CT_BRIDGE`, `CT_STORAGE`, `CT_TEMPLATE`, `TOKEN_USER`, `TOKEN_ID`, `PVE_NODE`, `PVE_URL`,
+`HOMELAB_BRANCH`, `REPO_URL`, `BASE_DOMAIN`.
 
 The runner holds a Proxmox API token (`root@pam!gitops`, no privilege separation) and an
 SSH key authorised on the host: it can do anything on the host. Keep the LXC private.
@@ -58,7 +59,8 @@ SSH key authorised on the host: it can do anything on the host. Keep the LXC pri
 
 ## What `reconcile` does
 
-1. `git fetch` + fast-forward to `origin/$HOMELAB_BRANCH` (default `main`).
+1. `git fetch` + fast-forward to `origin/$HOMELAB_BRANCH` (default `main`), then `mise run runner-setup`
+   (packages, systemd units, timers).
 2. `tofu plan`. No changes: stop. Changes: apply, **unless the plan destroys or replaces
    anything** — then it refuses and exits 2. Read `terraform/plan.log`, then
    `touch /etc/homelab/allow-destroy`; the next run applies once and removes the flag.

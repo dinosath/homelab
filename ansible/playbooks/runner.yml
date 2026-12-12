@@ -1,0 +1,67 @@
+---
+# The GitOps runner's own setup (CT 110): packages, the SSH key it uses for the host and the
+# VMs, and the systemd timers. Runs inside the runner: `mise run runner-setup`. The install
+# playbook runs it once; every reconcile runs it again, so a change here reaches the runner
+# within 10 minutes.
+- name: Set up the GitOps runner
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    repo_dir: "{{ playbook_dir }}/../.."
+    units:
+      - homelab-reconcile.service
+      - homelab-reconcile.timer
+      - homelab-offsite-backup.service
+      - homelab-offsite-backup.timer
+
+  tasks:
+    - name: Install the runner's packages
+      ansible.builtin.apt:
+        name: [git, curl, ca-certificates, openssh-client, xz-utils, zstd, jq, unzip, util-linux,
+               locales, openssl, python3-venv, age, rclone]
+        state: present
+        update_cache: true
+        cache_valid_time: 86400
+
+    # The runner used to skip Ansible; the playbooks here need it.
+    - name: Let mise install Ansible on the runner
+      ansible.builtin.lineinfile:
+        path: /etc/environment
+        regexp: '^MISE_DISABLE_TOOLS='
+        state: absent
+
+    - name: Point mise at the runner's env file
+      ansible.builtin.file:
+        src: /etc/homelab/env
+        dest: "{{ repo_dir | realpath }}/.env"
+        state: link
+        force: true
+
+    - name: Create the runner's SSH key (trusted by the host and the VMs)
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, gitops-runner, -f, /root/.ssh/id_ed25519_homelab]
+        creates: /root/.ssh/id_ed25519_homelab
+
+    - name: Install the systemd units
+      ansible.builtin.copy:
+        src: "{{ repo_dir }}/bootstrap/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+      loop: "{{ units }}"
+      notify: Reload systemd
+
+    - name: Load changed units before enabling timers
+      ansible.builtin.meta: flush_handlers
+
+    # Does nothing until secret/runner/backup exists in OpenBao.
+    - name: Turn on the nightly off-site backup
+      ansible.builtin.systemd_service:
+        name: homelab-offsite-backup.timer
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
