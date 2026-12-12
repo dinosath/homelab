@@ -184,6 +184,30 @@ already be set up in your NetBird account, and no service for that name may exis
 
 External Secrets cannot read `secret/runner/*`, so apps never see the token.
 
+#### Agent VMs for Paperclip
+
+Paperclip on the cloud-iac VPS runs its agents on the agent VMs over SSH, through NetBird.
+With the token above, the runner also creates (`terraform/netbird/paperclip.tf`) the groups
+`paperclip-agents` and `paperclip-control`, a policy that lets only `paperclip-control` reach
+`paperclip-agents` on TCP 22, and two setup keys. It then joins every agent VM to NetBird
+(`bootstrap/netbird-agent.sh`, over SSH as `debian`) with the agent key, so they land in
+`paperclip-agents`. Nothing to do by hand on the VMs.
+
+The VPS joins once, by hand, with the one-off key (valid 30 days):
+
+```bash
+# on the runner
+cd /opt/homelab && /root/.local/bin/mise exec -- tofu -chdir=terraform/netbird output -raw paperclip_control_setup_key
+# on the VPS
+curl -fsSL https://pkgs.netbird.io/install.sh | sh
+sudo netbird up --setup-key <key>
+```
+
+Then `netbird status -d` on agent-1 (or the peer list in the dashboard) gives its `100.x`
+address, the `PAPERCLIP_HOME_LAB_HOST` secret in cloud-iac. NetBird's default `All` policy
+lets every peer reach every other one; disable or narrow it in the dashboard if you want
+the agents reachable from the VPS only.
+
 ### Back up
 
 On the **Proxmox host**. Nothing does this automatically.
