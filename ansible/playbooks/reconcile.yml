@@ -11,9 +11,10 @@
 #   5. OpenBao in CT 111 (bootstrap/openbao.sh)
 #   6. NetBird (terraform/netbird) once a token is in OpenBao, and every agent VM joins it
 #   7. Google login (playbooks/google-login.yml)
-#   8. ArgoCD, if the cluster has none yet
+#   8. Agent workstations: VNC desktop, Claude Code, Codex, SSH keys (bootstrap/agent-workstation.sh)
+#   9. ArgoCD, if the cluster has none yet
 #
-# Steps 2 and 3 stop the run when they fail. Steps 1 and 4 to 7 report a failure and the
+# Steps 2 and 3 stop the run when they fail. Steps 1 and 4 to 8 report a failure and the
 # run goes on; they are retried in 10 minutes.
 
 - name: Runner setup and infrastructure
@@ -151,9 +152,14 @@
       vars:
         bao_path: runner/netbird
 
-    - name: Pick the NetBird token
+    # agent_user_emails (same secret, comma-separated): NetBird users whose devices may
+    # SSH/VNC to the agent VMs (terraform/netbird/agent-access.tf). .env wins if it sets it.
+    - name: Pick the NetBird token and agent users
       ansible.builtin.set_fact:
         netbird_token: "{{ lookup('env', 'TF_VAR_netbird_token') or bao_secret.token | default('') }}"
+        agent_user_emails: >-
+          {{ lookup('env', 'TF_VAR_agent_user_emails')
+             or (bao_secret.agent_user_emails | default('') | split(',') | map('trim') | select | list | to_json) }}
       no_log: true
 
     - name: Report a missing base domain
@@ -165,6 +171,7 @@
       when: netbird_token | length > 0 and lookup('env', 'TF_VAR_base_domain') | length > 0
       environment:
         TF_VAR_netbird_token: "{{ netbird_token }}"
+        TF_VAR_agent_user_emails: "{{ agent_user_emails }}"
       block:
         - name: Apply terraform/netbird
           ansible.builtin.include_tasks: tasks/tofu-apply.yml
@@ -218,6 +225,86 @@
       ansible.builtin.debug:
         msg: "Google login setup failed (mise run google-login); will retry next run: {{ google_login.stdout_lines[-15:] }}"
       when: google_login.rc != 0
+
+    # Runs without a NetBird token too; VNC then has no way in until NetBird is up.
+    - name: Agent workstations (agent_workstations in terraform/variables.tf)
+      block:
+        - name: Read the workstation VMs and SSH keys
+          ansible.builtin.command:
+            argv: [tofu, -chdir=terraform, output, -json, "{{ item }}"]
+            chdir: "{{ repo_dir }}"
+          loop: [agent_workstations, agent_ssh_keys]
+          register: ws_outputs
+          changed_when: false
+
+        - name: Optional sign-ins (secret/runner/agent-ai)
+          ansible.builtin.include_tasks: tasks/openbao-read.yml
+          vars:
+            bao_path: runner/agent-ai
+
+        - name: Keep the sign-ins
+          ansible.builtin.set_fact:
+            ws_ai: "{{ bao_secret | default({}) }}"
+          no_log: true
+
+        # The VNC password lives in OpenBao: created here once, change it there to rotate.
+        - name: VNC password (secret/runner/agent-vnc)
+          ansible.builtin.include_tasks: tasks/openbao-read.yml
+          vars:
+            bao_path: runner/agent-vnc
+
+        - name: Keep or create the VNC password
+          vars:
+            fresh: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_letters', 'digits'], length=8) }}"
+          ansible.builtin.set_fact:
+            ws_vnc_password: "{{ bao_secret.password | default(fresh, true) }}"
+            ws_vnc_new: "{{ not (bao_secret.password | default('')) }}"
+          no_log: true
+
+        - name: Store a new VNC password in OpenBao
+          ansible.builtin.uri:
+            url: "{{ bao_addr }}/v1/secret/data/runner/agent-vnc"
+            method: POST
+            headers:
+              X-Vault-Token: "{{ bao_token }}"
+            ca_path: "{{ bao_ca }}"
+            body_format: json
+            body:
+              data:
+                password: "{{ ws_vnc_password }}"
+          when: ws_vnc_new | bool and bao_token is defined
+          changed_when: true
+          no_log: true
+
+        - name: Skip workstations without a stored VNC password
+          ansible.builtin.debug:
+            msg: can't store the VNC password in OpenBao; skipping workstations
+          when: ws_vnc_new | bool and bao_token is not defined
+
+        - name: Add the workstation VMs
+          ansible.builtin.add_host:
+            name: "{{ item.key }}"
+            groups: agent_workstations
+            ansible_host: "{{ item.value }}"
+            ansible_user: debian
+            ansible_become: true
+            ansible_ssh_private_key_file: "{{ runner_key }}"
+            ansible_python_interpreter: /usr/bin/python3
+            ws_env:
+              VNC_PASSWORD: "{{ ws_vnc_password }}"
+              SSH_KEYS: "{{ (ws_outputs.results[1].stdout | from_json) | join('\n') }}"
+              CLAUDE_OAUTH_TOKEN: "{{ ws_ai.claude_oauth_token | default('') }}"
+              CODEX_AUTH_JSON: "{{ ws_ai.codex_auth_json | default('') }}"
+          loop: "{{ ws_outputs.results[0].stdout | from_json | dict2items }}"
+          loop_control:
+            label: "{{ item.key }}"
+          when: not (ws_vnc_new | bool and bao_token is not defined)
+          changed_when: false
+          no_log: true
+      rescue:
+        - name: Report
+          ansible.builtin.debug:
+            msg: agent workstation setup failed (see above); will retry next run
 
 # Each agent VM joins NetBird (group paperclip-agents, terraform/netbird/paperclip.tf). A VM
 # that is off or not booted yet is retried next run; a peer already logged in is left alone.
@@ -280,6 +367,31 @@
         - name: Report
           ansible.builtin.debug:
             msg: "NetBird enrollment of {{ inventory_hostname }} failed; will retry next run"
+
+- name: Agent workstations
+  hosts: agent_workstations
+  gather_facts: false
+  ignore_unreachable: true
+  tasks:
+    - name: Desktop, VNC, Claude Code, Codex and SSH keys
+      block:
+        - name: Run bootstrap/agent-workstation.sh
+          ansible.builtin.script:
+            cmd: "{{ playbook_dir }}/../../bootstrap/agent-workstation.sh"
+            executable: bash
+          environment: "{{ ws_env }}"
+          register: ws_run
+          changed_when: ws_run.stdout | length > 0
+          no_log: true
+
+        - name: Show what changed
+          ansible.builtin.debug:
+            msg: "{{ ws_run.stdout_lines }}"
+          when: ws_run.stdout | length > 0
+      rescue:
+        - name: Report
+          ansible.builtin.debug:
+            msg: "workstation setup of {{ inventory_hostname }} failed; will retry next run"
 
 - name: ArgoCD bootstrap
   hosts: localhost

@@ -218,6 +218,40 @@ address, the `PAPERCLIP_HOME_LAB_HOST` secret in cloud-iac. NetBird's default `A
 lets every peer reach every other one; disable or narrow it in the dashboard if you want
 the agents reachable from the VPS only.
 
+#### Your own access to agent-1: SSH, VNC desktop, Claude Code, Codex
+
+The VMs in `agent_workstations` (`terraform/variables.tf`, default `agent-1`) get, from the
+runner on every reconcile (`bootstrap/agent-workstation.sh`): an XFCE desktop on VNC port
+**5901** that only accepts connections over NetBird (an nftables rule drops 5901 on every
+other interface), Claude Code, the OpenAI Codex CLI, and every key in `ssh_public_keys` in
+`debian`'s `authorized_keys` (also on VMs created before the key was added).
+
+`terraform/netbird/agent-access.tf` lets two groups reach the agent VMs on TCP 22 and 5901:
+`agent-users`, which holds every device of the listed NetBird users and picks up a new device
+within 10 minutes, and `agent-users-manual`, for any other device you add in the dashboard.
+List the users in OpenBao: secret `runner/netbird` (the one holding `token`), key
+`agent_user_emails`, comma-separated NetBird login emails.
+
+The VNC password is created by the runner in OpenBao: `secret/runner/agent-vnc`, key
+`password` (VNC uses its first 8 characters). Change it there to rotate it; the VMs follow on
+the next reconcile.
+
+**Claude Code and Codex sign-in.** The Google sign-in itself happens in a browser and can't be
+scripted, but each tool supports signing in once on your own computer and handing the
+result to another machine. Put the results in OpenBao, secret `runner/agent-ai`:
+
+- `claude_oauth_token`: run `claude setup-token` on your computer (browser, Google SSO),
+  paste the token it prints. It is valid for a year; the VMs get it as
+  `CLAUDE_CODE_OAUTH_TOKEN` (in `~/.agent-env`, sourced by `~/.bashrc`). Replace it to
+  rotate; delete the key to sign the VMs out.
+- `codex_auth_json`: run `codex login` on your computer (browser, Google SSO), paste the
+  contents of `~/.codex/auth.json`. The runner writes it to the VM only if the VM has no
+  `~/.codex/auth.json` yet, since Codex refreshes that file itself. Codex rotates its refresh
+  token, so a copy also used on your computer can sign one of them out; if that happens, run
+  `codex login --device-auth` on the VM once instead (prints a code to enter in any browser).
+
+Claude Code updates itself; update Codex with `sudo npm install -g @openai/codex@latest`.
+
 ### Sign in with Google
 
 OpenBao and Proxmox log you in with your Google account (`mise run google-login`, the Ansible
