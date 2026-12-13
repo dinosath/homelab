@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Runs as root on an agent VM listed in agent_workstations (terraform/variables.tf), piped
-# over SSH by bootstrap/reconcile.sh on every run. Idempotent and quick once installed:
-#   - an XFCE desktop on VNC display :1 (TCP 5901) for user debian, reachable over the
-#     NetBird interface (wt0) only: an nftables rule drops 5901 on every other interface
-#   - Claude Code (native installer, keeps itself up to date) and the OpenAI Codex CLI (npm)
+# Runs as root on every agent VM in agent_workstations (terraform/variables.tf; default: all),
+# piped over SSH by bootstrap/reconcile.sh on every run. Idempotent and quick once installed:
+#   - a KDE Plasma (X11) desktop on VNC display :1 (TCP 5901) for user debian, reachable over
+#     the NetBird interface (wt0) only: an nftables rule drops 5901 on every other interface
+#   - the NetBird client (joining is bootstrap/netbird-agent.sh's job, with the setup key)
+#   - Claude Code (native installer, keeps itself up to date), the OpenAI Codex CLI and
+#     OpenCode (npm), and what coding agents commonly need: git, gh, build tools, Python,
+#     Node, ripgrep, fd, jq, Docker
 #   - every key in SSH_KEYS added to debian's authorized_keys (never removes one)
 #   - optional sign-ins from OpenBao: CLAUDE_OAUTH_TOKEN (a `claude setup-token` token) and
 #     CODEX_AUTH_JSON (a ~/.codex/auth.json made by `codex login` on another machine)
@@ -20,9 +23,22 @@ main() {
   local user=debian home
   home=$(getent passwd "$user" | cut -d: -f6)
 
-  # Desktop + VNC. No screen locker: debian has no password to unlock it with.
-  local pkgs=(tigervnc-standalone-server tigervnc-tools xfce4 xfce4-terminal dbus-x11
-              dbus-user-session firefox-esr fonts-dejavu nftables)
+  # NetBird client from its apt repo (same as bootstrap/netbird-agent.sh).
+  if [ ! -e /etc/apt/sources.list.d/netbird.list ]; then
+    install -d -m 755 /usr/share/keyrings
+    curl -fsSL https://pkgs.netbird.io/debian/public.key -o /usr/share/keyrings/netbird.asc
+    echo 'deb [signed-by=/usr/share/keyrings/netbird.asc] https://pkgs.netbird.io/debian stable main' \
+      >/etc/apt/sources.list.d/netbird.list
+  fi
+
+  # Agent tooling, then the desktop: Plasma's X11 session (kwin-x11 is only a Recommends) on
+  # Xtigervnc. No display manager: the VNC units below start the session.
+  local pkgs=(netbird git gh curl wget jq ripgrep fd-find unzip zip tmux htop
+              build-essential pkg-config python3 python3-pip python3-venv pipx nodejs npm
+              docker.io docker-compose openssh-server ca-certificates nftables
+              tigervnc-standalone-server tigervnc-tools dbus-x11 dbus-user-session
+              kde-plasma-desktop plasma-workspace kwin-x11 konsole dolphin kate
+              breeze breeze-icon-theme fonts-dejavu fonts-noto-core firefox-esr)
   local missing=() p
   for p in "${pkgs[@]}"; do
     dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || missing+=("$p")
@@ -106,9 +122,10 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF
+  # Plasma under Xvnc: no GPU, so no compositing; no screen locker (debian has no password).
   put /etc/systemd/system/agent-desktop.service 644 <<EOF
 [Unit]
-Description=XFCE session on VNC :1
+Description=KDE Plasma session on VNC :1
 BindsTo=agent-vnc.service
 After=agent-vnc.service
 
@@ -116,15 +133,22 @@ After=agent-vnc.service
 User=$user
 PAMName=login
 WorkingDirectory=$home
-Environment=DISPLAY=:1
+Environment=DISPLAY=:1 XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KWIN_COMPOSE=N
 ExecStartPre=/bin/sh -c 'for i in \$(seq 1 40); do [ -S /tmp/.X11-unix/X1 ] && exit 0; sleep 0.25; done; exit 1'
-ExecStart=/usr/bin/dbus-run-session /usr/bin/startxfce4
+ExecStart=/usr/bin/dbus-run-session /usr/bin/startplasma-x11
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=agent-vnc.service
 EOF
+  install -d -m 755 -o "$user" -g "$user" "$home/.config"
+  if [ ! -e "$home/.config/kscreenlockerrc" ]; then
+    printf '[Daemon]\nAutolock=false\nLockOnResume=false\n' >"$home/.config/kscreenlockerrc"
+    chown "$user:$user" "$home/.config/kscreenlockerrc"
+  fi
+  usermod -aG docker "$user"
+
   if [ "$changed" = 1 ]; then
     systemctl daemon-reload
     systemctl enable agent-vnc-firewall.service agent-vnc.service agent-desktop.service >/dev/null 2>&1
@@ -170,11 +194,16 @@ EOF
     echo "Codex auth.json seeded"
   fi
 
-  # OpenAI Codex CLI, system-wide. Update by hand: sudo npm install -g @openai/codex@latest
-  if ! command -v codex >/dev/null; then
-    npm install -g --silent @openai/codex >/dev/null
-    echo "installed Codex CLI"
-  fi
+  # Codex CLI and OpenCode, system-wide from npm. Update by hand:
+  #   sudo npm install -g @openai/codex@latest opencode-ai@latest
+  local cmd pkg
+  for cmd in codex:@openai/codex opencode:opencode-ai; do
+    pkg=${cmd#*:}; cmd=${cmd%%:*}
+    if ! command -v "$cmd" >/dev/null; then
+      npm install -g --silent "$pkg" >/dev/null
+      echo "installed $cmd"
+    fi
+  done
 }
 
 main "$@" </dev/null

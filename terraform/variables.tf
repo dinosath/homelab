@@ -161,7 +161,7 @@ variable "agent_disk" {
 }
 
 variable "agent_workstations" {
-  description = "Agent VMs (by name) that also get a VNC desktop, Claude Code and Codex (bootstrap/agent-workstation.sh)"
+  description = "Agent VMs (by name) set up by bootstrap/agent-workstation.sh (KDE on VNC, NetBird, Claude Code, Codex, OpenCode, dev tools); null: all of them"
   type        = list(string)
-  default     = ["agent-1"]
+  default     = null
 }
