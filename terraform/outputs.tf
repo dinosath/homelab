@@ -6,6 +6,10 @@ output "agent_vms" {
   value = { for i, ip in var.agent_ips : "agent-${i + 1}" => ip }
 }
 
+output "agent_workstations" {
+  value = { for i, ip in var.agent_ips : "agent-${i + 1}" => ip if contains(var.agent_workstations, "agent-${i + 1}") }
+}
+
 output "kubeconfig" {
   value     = talos_cluster_kubeconfig.this.kubeconfig_raw
   sensitive = true

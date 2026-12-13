@@ -53,6 +53,18 @@ netbird_agents() {
     done
 }
 
+# VNC desktop (NetBird only), Claude Code and Codex on the VMs in agent_workstations. Runs
+# without a NetBird token too; VNC then has no way in until NetBird is up.
+agent_workstations() {
+  local vms name ip
+  vms=$(tofu -chdir=terraform output -json agent_workstations 2>/dev/null) || return 0
+  jq -r 'to_entries[] | "\(.key) \(.value)"' <<<"$vms" |
+    while read -r name ip; do
+      ssh "${HOST_SSH[@]}" "debian@$ip" sudo bash -s <bootstrap/agent-workstation.sh \
+        || log "workstation setup of $name ($ip) failed; will retry next run"
+    done
+}
+
 main() {
   cd "$(dirname "$0")/.."
 
@@ -139,6 +151,7 @@ main() {
     fi
   fi
   unset nb_token
+  agent_workstations
 
   if ! kubectl get namespace argocd >/dev/null 2>&1; then
     # The Applications in kubernetes/apps track `main`; bootstrapping from another

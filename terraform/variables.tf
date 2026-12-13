@@ -159,3 +159,9 @@ variable "agent_disk" {
   type    = number
   default = 60
 }
+
+variable "agent_workstations" {
+  description = "Agent VMs (by name) that also get a VNC desktop, Claude Code and Codex (bootstrap/agent-workstation.sh)"
+  type        = list(string)
+  default     = ["agent-1"]
+}

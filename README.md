@@ -208,6 +208,24 @@ address, the `PAPERCLIP_HOME_LAB_HOST` secret in cloud-iac. NetBird's default `A
 lets every peer reach every other one; disable or narrow it in the dashboard if you want
 the agents reachable from the VPS only.
 
+#### Your own access to agent-1: SSH, VNC desktop, Claude Code, Codex
+
+The VMs in `agent_workstations` (`terraform/variables.tf`, default `agent-1`) get, from the
+runner on every reconcile (`bootstrap/agent-workstation.sh`): an XFCE desktop on VNC port
+**5901** that only accepts connections over NetBird (an nftables rule drops 5901 on every
+other interface), Claude Code and the OpenAI Codex CLI. `terraform/netbird/agent-access.tf`
+adds the group `agent-users` and a policy that lets it reach the agent VMs on TCP 22 and 5901.
+
+1. NetBird dashboard: add your laptop (or other devices) to the `agent-users` group.
+2. SSH: `ssh debian@<agent-1 NetBird IP or name>`. Your key must be in `ssh_public_keys`
+   (cloud-init, so only for VMs created after it was added).
+3. VNC password (generated on the VM, 8 characters): `ssh debian@<agent-1> cat ~/.vnc/password`.
+   Then point any VNC viewer at `<agent-1>:5901`.
+4. Log in once on the VM, as `debian`: run `claude` and `codex` (in a VNC terminal, so the
+   browser sign-in opens there; or `codex login --device-auth` over SSH).
+
+Claude Code updates itself; update Codex with `sudo npm install -g @openai/codex@latest`.
+
 ### Back up
 
 On the **Proxmox host**. Nothing does this automatically.
