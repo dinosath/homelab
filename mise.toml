@@ -96,7 +96,10 @@ run = [
 
 [tasks.reconcile]
 description = "Non-interactive: apply Git to Proxmox/Talos, bootstrap ArgoCD once (refuses destroys)"
-run = "bootstrap/reconcile.sh"
+dir = "{{config_root}}/ansible"
+# One run at a time (a busy lock is not an error). pull.yml runs first so the reconcile
+# playbook is read from the new commit; mise.toml changes apply from the next run.
+run = "flock -n -E 0 /run/lock/homelab-reconcile.lock sh -c 'ansible-playbook -i localhost, playbooks/pull.yml && ansible-playbook -i localhost, playbooks/reconcile.yml'"
 
 # ══════════════════════════════════════
 # Phase 3: GitOps
@@ -233,6 +236,11 @@ run = "ansible-playbook -i localhost, playbooks/backup.yml"
 description = "Runner only: Google login for OpenBao and Proxmox (settings in OpenBao secret/runner/google-oidc)"
 dir = "{{config_root}}/ansible"
 run = "ansible-playbook -i localhost, playbooks/google-login.yml"
+
+[tasks.doctor]
+description = "Runner only: applied commit, last reconcile and backup, OpenBao, cluster, open manual steps"
+dir = "{{config_root}}/ansible"
+run = "ansible-playbook -i localhost, playbooks/doctor.yml"
 
 [tasks.deps]
 description = "Build Helm chart dependencies for all wrapper charts"

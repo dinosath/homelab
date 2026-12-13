@@ -155,7 +155,7 @@ the Talos cluster doesn't touch your secrets. The GitOps runner installs and con
 (`terraform/openbao/`, `bootstrap/openbao.sh`); it unseals itself after every restart.
 
 CT 111 has no address on your LAN. It sits on a private bridge (`vmbr1`, `10.10.10.2`), and the
-Proxmox host forwards its own **port 8200** to it (`bootstrap/host-network.sh`). Use
+Proxmox host forwards its own **port 8200** to it (`ansible/playbooks/reconcile.yml`). Use
 `https://<proxmox-host>:8200`.
 
 | What | Where |
@@ -200,17 +200,17 @@ Paperclip on the cloud-iac VPS runs its agents on the agent VMs over SSH, throug
 With the token above, the runner also creates (`terraform/netbird/paperclip.tf`) the groups
 `paperclip-agents` and `paperclip-control`, a policy that lets only `paperclip-control` reach
 `paperclip-agents` on TCP 22, and two setup keys. It then joins every agent VM to NetBird
-(`bootstrap/netbird-agent.sh`, over SSH as `debian`) with the agent key, so they land in
-`paperclip-agents`. Nothing to do by hand on the VMs.
+(the `netbird-agents` play of `ansible/playbooks/reconcile.yml`, over SSH as `debian`) with
+the agent key, so they land in `paperclip-agents`. Nothing to do by hand on the VMs.
 
-The VPS joins once, by hand, with the one-off key (valid 30 days):
+The VPS joins through cloud-iac's `netbird` Ansible role with a reusable key that only
+grants `paperclip-control`. Copy it into cloud-iac once:
 
 ```bash
 # on the runner
-cd /opt/homelab && /root/.local/bin/mise exec -- tofu -chdir=terraform/netbird output -raw paperclip_control_setup_key
-# on the VPS
-curl -fsSL https://pkgs.netbird.io/install.sh | sh
-sudo netbird up --setup-key <key>
+cd /opt/homelab && /root/.local/bin/mise exec -- tofu -chdir=terraform/netbird output -raw vps_setup_key
+# on your laptop
+gh secret set NETBIRD_SETUP_KEY --env production --repo dinosath/cloud-iac
 ```
 
 Then `netbird status -d` on agent-1 (or the peer list in the dashboard) gives its `100.x`

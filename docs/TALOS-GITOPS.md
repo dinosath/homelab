@@ -18,7 +18,7 @@ Everything below is driven from this repo. Two reconcilers, one source of truth:
 |-------|-------------|---------------|
 | Runner LXC | `ansible/playbooks/install.yml` (`mise run install`) | run once on the Proxmox host |
 | Runner's own setup | `ansible/playbooks/runner.yml` (`mise run runner-setup`) | runner: every reconcile |
-| VMs, Talos config, bootstrap, Cilium | `terraform/` | runner: `bootstrap/reconcile.sh` |
+| VMs, Talos config, bootstrap, Cilium | `terraform/` | runner: `mise run reconcile` (`ansible/playbooks/reconcile.yml`) |
 | Cluster apps | `kubernetes/apps/` | ArgoCD (app-of-apps) |
 
 ## Addresses and IDs
@@ -59,13 +59,20 @@ SSH key authorised on the host: it can do anything on the host. Keep the LXC pri
 
 ## What `reconcile` does
 
-1. `git fetch` + fast-forward to `origin/$HOMELAB_BRANCH` (default `main`), then `mise run runner-setup`
-   (packages, systemd units, timers).
-2. `tofu plan`. No changes: stop. Changes: apply, **unless the plan destroys or replaces
-   anything** — then it refuses and exits 2. Read `terraform/plan.log`, then
+`mise run reconcile` runs `ansible/playbooks/pull.yml`, then `ansible/playbooks/reconcile.yml`:
+
+1. `git fetch` + fast-forward to `origin/$HOMELAB_BRANCH` (default `main`), then the runner's own
+   setup (`runner.yml`: packages, systemd units, timers).
+2. `tofu plan` of `terraform/`. Changes: apply, **unless the plan destroys or replaces
+   anything**; then the run fails. Read `terraform/plan.log`, then
    `touch /etc/homelab/allow-destroy`; the next run applies once and removes the flag.
-3. Write `~/.kube/homelab.yaml` and `~/.talos/homelab.yaml`; install ArgoCD with
-   `mise run gitops` if the cluster has none.
+3. Write `~/.kube/homelab.yaml` and `~/.talos/homelab.yaml`; apply `terraform/openbao` (never destroys).
+4. Proxmox host: NAT and port 8200 forward for OpenBao; then OpenBao itself (`bootstrap/openbao.sh`).
+5. With a NetBird token in OpenBao: `terraform/netbird`, then every agent VM joins NetBird.
+6. Google login (`google-login.yml`); ArgoCD with `mise run gitops` if the cluster has none.
+
+Steps 1 and 4 to 6 report a failure and carry on; the next run retries. `mise run doctor` on
+the runner shows the last run, backups, OpenBao and the manual steps still open.
 
 State (`terraform/terraform.tfstate`, includes the Talos secrets) lives on the runner. Proxmox
 backups of CT 110 cover it, and so does the nightly encrypted off-site backup (README, "Off-site backup").

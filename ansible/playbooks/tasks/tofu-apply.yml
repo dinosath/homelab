@@ -1,0 +1,75 @@
+---
+# Plan and apply one OpenTofu root module, refusing a plan that deletes or replaces anything.
+#   tofu_dir     the module, relative to the repo (terraform, terraform/openbao, ...)
+#   allow_flag   optional file: when it exists, ONE destroying plan is applied and the flag
+#                is removed. Without it a destroying plan always fails.
+# The plan's text goes to <tofu_dir>/plan.log.
+- name: "Initialise {{ tofu_dir }}"
+  ansible.builtin.command:
+    argv: [tofu, "-chdir={{ tofu_dir }}", init, -input=false]
+    chdir: "{{ repo_dir }}"
+  changed_when: false
+
+- name: "Plan {{ tofu_dir }}"
+  ansible.builtin.command:
+    argv: [tofu, "-chdir={{ tofu_dir }}", plan, -input=false, -no-color, -detailed-exitcode, -out=tfplan]
+    chdir: "{{ repo_dir }}"
+  register: tofu_plan
+  changed_when: tofu_plan.rc == 2
+  failed_when: tofu_plan.rc not in [0, 2]
+
+- name: "Keep the plan output in plan.log of {{ tofu_dir }}"
+  ansible.builtin.copy:
+    content: "{{ tofu_plan.stdout }}\n{{ tofu_plan.stderr }}\n"
+    dest: "{{ repo_dir }}/{{ tofu_dir }}/plan.log"
+    mode: "0600"
+  no_log: true
+
+- name: "Apply {{ tofu_dir }}"
+  when: tofu_plan.rc == 2
+  block:
+    # The JSON plan holds sensitive values in clear text: never logged.
+    - name: Read the plan
+      ansible.builtin.command:
+        argv: [tofu, "-chdir={{ tofu_dir }}", show, -json, tfplan]
+        chdir: "{{ repo_dir }}"
+      register: tofu_show
+      changed_when: false
+      no_log: true
+
+    - name: Look for deletions and replacements
+      ansible.builtin.set_fact:
+        tofu_destroys: >-
+          {{ (tofu_show.stdout | from_json).resource_changes | default([])
+             | map(attribute='change.actions') | select('contains', 'delete') | list | length > 0 }}
+
+    - name: Check for the allow-destroy flag
+      ansible.builtin.stat:
+        path: "{{ allow_flag | default('') or '/nonexistent' }}"
+      register: tofu_allow
+      when: tofu_destroys | bool
+
+    - name: Refuse a plan that destroys or replaces resources
+      ansible.builtin.fail:
+        msg: >-
+          REFUSING: the {{ tofu_dir }} plan destroys or replaces resources; see
+          {{ tofu_dir }}/plan.log.
+          {% if allow_flag | default('') %}To apply it once: touch {{ allow_flag }} (the next run consumes it).{% endif %}
+      when: tofu_destroys | bool and not tofu_allow.stat.exists
+
+    - name: Consume the allow-destroy flag
+      ansible.builtin.file:
+        path: "{{ allow_flag }}"
+        state: absent
+      when: tofu_destroys | bool
+
+    - name: "Apply the plan for {{ tofu_dir }}"
+      ansible.builtin.command:
+        argv: [tofu, "-chdir={{ tofu_dir }}", apply, -input=false, -no-color, tfplan]
+        chdir: "{{ repo_dir }}"
+      changed_when: true
+  always:
+    - name: Remove the plan file
+      ansible.builtin.file:
+        path: "{{ repo_dir }}/{{ tofu_dir }}/tfplan"
+        state: absent

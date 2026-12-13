@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs as root on an agent VM listed in agent_workstations (terraform/variables.tf), piped
-# over SSH by bootstrap/reconcile.sh on every run. Idempotent and quick once installed:
+# Runs as root on an agent VM listed in agent_workstations (terraform/variables.tf), run
+# by ansible/playbooks/reconcile.yml on every run. Idempotent and quick once installed:
 #   - an XFCE desktop on VNC display :1 (TCP 5901) for user debian, reachable over the
 #     NetBird interface (wt0) only: an nftables rule drops 5901 on every other interface
 #   - Claude Code (native installer, keeps itself up to date) and the OpenAI Codex CLI (npm)
 #   - every key in SSH_KEYS added to debian's authorized_keys (never removes one)
 #   - optional sign-ins from OpenBao: CLAUDE_OAUTH_TOKEN (a `claude setup-token` token) and
 #     CODEX_AUTH_JSON (a ~/.codex/auth.json made by `codex login` on another machine)
-# reconcile.sh prepends VNC_PASSWORD, SSH_KEYS, CLAUDE_OAUTH_TOKEN and CODEX_AUTH_JSON.
+# reconcile.yml passes VNC_PASSWORD, SSH_KEYS, CLAUDE_OAUTH_TOKEN and CODEX_AUTH_JSON as env.
 # The VNC password is also kept in ~debian/.vnc/password (0600) so it can be compared.
 set -euo pipefail
 

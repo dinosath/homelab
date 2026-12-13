@@ -1,0 +1,8 @@
+[Unit]
+Description=Forward to OpenBao at {{ openbao_ip }}:8200
+Requires=homelab-openbao.socket
+After=homelab-openbao.socket
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd {{ openbao_ip }}:8200
+DynamicUser=yes

@@ -1,0 +1,13 @@
+[Unit]
+Description=Outbound NAT for the private OpenBao bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -t nat -C POSTROUTING -s {{ openbao_subnet }} ! -d {{ openbao_subnet }} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s {{ openbao_subnet }} ! -d {{ openbao_subnet }} -j MASQUERADE'
+ExecStop=/bin/sh -c 'iptables -t nat -D POSTROUTING -s {{ openbao_subnet }} ! -d {{ openbao_subnet }} -j MASQUERADE || true'
+
+[Install]
+WantedBy=multi-user.target

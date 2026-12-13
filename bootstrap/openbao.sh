@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs and configures OpenBao in its LXC (terraform/openbao). Run by reconcile.sh on the
+# Installs and configures OpenBao in its LXC (terraform/openbao). Run by ansible/playbooks/reconcile.yml on the
 # GitOps runner; idempotent. Nothing secret is ever printed.
 #
 #   - TLS: a private CA on the runner signs the server certificate (renewed 30 days early).
