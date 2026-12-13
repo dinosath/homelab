@@ -408,8 +408,14 @@ fingerprint (PBS UI → Dashboard → Show Fingerprint).
 mise run infra-plan   # should show only in-place updates (agent = true), no VM replaced or destroyed
 mise run infra        # asks first if anything would be destroyed or replaced
 mise run k3s-install  # installs qemu-guest-agent on every node
-mise run configure    # adds the pbs storage and the homelab-nightly job, removes the old cron job
+mise run configure    # adds the pbs storage, its encryption key and the homelab-nightly job, removes the old cron job
 ```
+
+**Save the encryption key.** Backups are encrypted on the Proxmox host before they reach PBS, because
+the backups of CT 110 and CT 111 contain OpenBao's data together with the key that opens it. The key
+lives only on the host, in `/etc/pve/priv/storage/pbs.enc`. Copy that file into your password manager
+right after the first `mise run configure` (it prints a reminder when it creates the key). Without the
+key, no encrypted backup can be restored; with it, anyone holding the PBS datastore can.
 
 **4. Power-cycle each VM once.** Proxmox only adds the guest-agent channel after a full stop and start
 (a reboot from inside the VM isn't enough). Do it one VM at a time from the Proxmox UI, wait for the
@@ -422,7 +428,9 @@ the backups appear in the PBS UI under your datastore.
 Things to know:
 
 - Existing `pbs` storage and `homelab-nightly` job are left as they are; change them in the UI or delete
-  them and re-run `mise run configure`.
+  them and re-run `mise run configure`. The one exception: a `pbs` storage without an encryption key gets
+  one. Backups made before that stay unencrypted on PBS until they are pruned; delete them sooner in the
+  PBS UI if you like.
 - Old backups on the `local` storage aren't touched. After the first PBS backup works, delete them in the
   UI (Storage → local → Backups) to free the disk.
 - Restore one VM: PBS storage → Backups → pick the VM and snapshot → Restore. Restoring a k3s node
