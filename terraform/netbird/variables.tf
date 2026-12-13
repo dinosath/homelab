@@ -37,3 +37,9 @@ variable "vault_sso_group_ids" {
   type        = list(string)
   default     = []
 }
+
+variable "agent_user_emails" {
+  description = "NetBird users whose devices may SSH/VNC to the agent VMs; the runner reads them from OpenBao (runner/netbird, agent_user_emails)"
+  type        = list(string)
+  default     = []
+}

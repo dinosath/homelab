@@ -38,6 +38,60 @@ netbird_apply() {
   rm -f terraform/netbird/tfplan
 }
 
+# Join every agent VM to NetBird (group paperclip-agents, see terraform/netbird/paperclip.tf).
+# The runner's key is in the VMs' cloud-init, so it logs in as debian. A VM that is off or
+# not booted yet is retried next run.
+netbird_agents() {
+  local key name ip
+  key=$(tofu -chdir=terraform/netbird output -raw agent_setup_key 2>/dev/null) || return 0
+  [ -n "$key" ] || return 0
+  tofu -chdir=terraform output -json agent_vms | jq -r 'to_entries[] | "\(.key) \(.value)"' |
+    while read -r name ip; do
+      { printf 'NB_SETUP_KEY=%q\n' "$key"; cat bootstrap/netbird-agent.sh; } |
+        ssh "${HOST_SSH[@]}" "debian@$ip" sudo bash -s -- "${TF_VAR_netbird_management_url:-}" \
+        || log "NetBird enrollment of $name ($ip) failed; will retry next run"
+    done
+}
+
+# Writes one field of a runner-only secret (creates or replaces the secret). Token and value
+# travel on stdin, never in an argument list.
+openbao_put() {
+  local init=/etc/homelab/openbao-init.json
+  [ -r "$init" ] || return 1
+  { jq -r .root_token "$init"; printf '%s' "$3"; } | ssh "${CT_SSH[@]}" "root@$OPENBAO_IP" \
+    "read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
+     bao kv put -mount=secret $1 $2=- >/dev/null"
+}
+
+# VNC desktop (NetBird only), Claude Code and Codex on the VMs in agent_workstations; also
+# adds every key in ssh_public_keys to debian's authorized_keys. The VNC password lives in
+# OpenBao (secret/runner/agent-vnc, key `password`): created here once, change it there to
+# rotate. Runs without a NetBird token too; VNC then has no way in until NetBird is up.
+agent_workstations() {
+  local vms keys pw name ip
+  vms=$(tofu -chdir=terraform output -json agent_workstations 2>/dev/null) || return 0
+  [ "$(jq length <<<"$vms")" -gt 0 ] || return 0
+  keys=$(tofu -chdir=terraform output -json agent_ssh_keys 2>/dev/null | jq -r '.[]') || keys=""
+  # Optional sign-ins, put in OpenBao by the owner (README): secret/runner/agent-ai keys
+  # claude_oauth_token (from `claude setup-token`) and codex_auth_json (~/.codex/auth.json).
+  local claude_token codex_auth
+  claude_token=$(openbao_field runner/agent-ai claude_oauth_token)
+  codex_auth=$(openbao_field runner/agent-ai codex_auth_json)
+  pw=$(openbao_field runner/agent-vnc password)
+  if [ -z "$pw" ]; then
+    pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8)
+    openbao_put runner/agent-vnc password "$pw" || { log "can't store the VNC password in OpenBao; skipping workstations"; return 0; }
+    log "VNC password created in OpenBao: secret/runner/agent-vnc"
+  fi
+  jq -r 'to_entries[] | "\(.key) \(.value)"' <<<"$vms" |
+    while read -r name ip; do
+      { printf 'VNC_PASSWORD=%q\nSSH_KEYS=%q\nCLAUDE_OAUTH_TOKEN=%q\nCODEX_AUTH_JSON=%q\n' \
+          "$pw" "$keys" "$claude_token" "$codex_auth"; cat bootstrap/agent-workstation.sh; } |
+        ssh "${HOST_SSH[@]}" "debian@$ip" sudo bash -s \
+        || log "workstation setup of $name ($ip) failed; will retry next run"
+    done
+}
+
 main() {
   cd "$(dirname "$0")/.."
 
@@ -110,15 +164,28 @@ main() {
   # NetBird access to OpenBao (terraform/netbird). The only input is a NetBird API token,
   # stored in OpenBao as secret/runner/netbird, key `token` (enter it in the OpenBao UI).
   nb_token="${TF_VAR_netbird_token:-$(openbao_field runner/netbird token)}"
+  # Who may SSH/VNC to the agent VMs: key `agent_user_emails` of the same secret,
+  # comma-separated (terraform/netbird/agent-access.tf). .env wins if it sets it.
+  if [ -z "${TF_VAR_agent_user_emails:-}" ]; then
+    TF_VAR_agent_user_emails=$(openbao_field runner/netbird agent_user_emails |
+      jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))')
+    export TF_VAR_agent_user_emails="${TF_VAR_agent_user_emails:-[]}"
+  fi
   if [ -n "$nb_token" ] && [ -z "${TF_VAR_base_domain:-}" ]; then
     log "NetBird token present but TF_VAR_base_domain is not set in .env: skipping NetBird"
   elif [ -n "$nb_token" ]; then
-    (export TF_VAR_netbird_token="$nb_token"; netbird_apply) || log "NetBird apply failed (see above); will retry next run"
+    if (export TF_VAR_netbird_token="$nb_token"; netbird_apply); then
+      netbird_agents
+    else
+      log "NetBird apply failed (see above); will retry next run"
+    fi
   fi
   unset nb_token
 
   # Sign in with Google for OpenBao and Proxmox, once secret/runner/google-oidc exists.
   mise run google-login || log "Google login setup failed (mise run google-login); will retry next run"
+
+  agent_workstations
 
   if ! kubectl get namespace argocd >/dev/null 2>&1; then
     # The Applications in kubernetes/apps track `main`; bootstrapping from another
