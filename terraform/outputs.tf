@@ -6,6 +6,10 @@ output "agent_vms" {
   value = { for i, ip in var.agent_ips : "agent-${i + 1}" => ip }
 }
 
+output "agent_ssh_keys" {
+  value = var.ssh_public_keys
+}
+
 output "agent_workstations" {
   value = { for i, ip in var.agent_ips : "agent-${i + 1}" => ip if contains(var.agent_workstations, "agent-${i + 1}") }
 }

@@ -37,3 +37,9 @@ variable "vault_sso_group_ids" {
   type        = list(string)
   default     = []
 }
+
+variable "agent_user_emails" {
+  description = "NetBird users whose devices may SSH/VNC to the agent VMs; set TF_VAR_agent_user_emails in .env"
+  type        = list(string)
+  default     = []
+}

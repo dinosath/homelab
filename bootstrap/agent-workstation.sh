@@ -4,8 +4,9 @@
 #   - an XFCE desktop on VNC display :1 (TCP 5901) for user debian, reachable over the
 #     NetBird interface (wt0) only: an nftables rule drops 5901 on every other interface
 #   - Claude Code (native installer, keeps itself up to date) and the OpenAI Codex CLI (npm)
-# The VNC password is generated here once and kept in ~debian/.vnc/password (0600): read it
-# over SSH. SSH itself is Debian's OpenSSH with the keys from cloud-init.
+#   - every key in SSH_KEYS added to debian's authorized_keys (never removes one)
+# reconcile.sh prepends VNC_PASSWORD=... and SSH_KEYS=... (from OpenBao and ssh_public_keys).
+# The VNC password is also kept in ~debian/.vnc/password (0600) so it can be compared.
 set -euo pipefail
 
 VNC_PORT=5901
@@ -30,17 +31,28 @@ main() {
     echo "installed ${missing[*]}"
   fi
 
-  # VNC password: 8 characters is all VNC authentication uses.
+  # SSH: Debian's OpenSSH; add keys from ssh_public_keys that cloud-init didn't (VM older
+  # than the key).
+  local ak="$home/.ssh/authorized_keys" k
+  install -d -m 700 -o "$user" -g "$user" "$home/.ssh"
+  touch "$ak"; chown "$user:$user" "$ak"; chmod 600 "$ak"
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    grep -qxF -- "$k" "$ak" || { printf '%s\n' "$k" >>"$ak"; echo "added SSH key ${k:0:40}..."; }
+  done <<<"${SSH_KEYS:-}"
+
+  # VNC password from OpenBao; VNC authentication uses its first 8 characters.
+  local vnc_restart=0
   install -d -m 700 -o "$user" -g "$user" "$home/.vnc"
-  if [ ! -s "$home/.vnc/passwd" ]; then
-    local pw
-    pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8)
-    printf '%s\n' "$pw" >"$home/.vnc/password"
-    printf '%s\n' "$pw" | tigervncpasswd -f >"$home/.vnc/passwd"
+  if [ -n "${VNC_PASSWORD:-}" ] && [ "$(cat "$home/.vnc/password" 2>/dev/null)" != "$VNC_PASSWORD" ]; then
+    printf '%s\n' "$VNC_PASSWORD" >"$home/.vnc/password"
+    printf '%s\n' "$VNC_PASSWORD" | tigervncpasswd -f >"$home/.vnc/passwd"
     chown "$user:$user" "$home/.vnc/password" "$home/.vnc/passwd"
     chmod 600 "$home/.vnc/password" "$home/.vnc/passwd"
-    echo "VNC password created in $home/.vnc/password"
+    vnc_restart=1
+    echo "VNC password set"
   fi
+  [ -s "$home/.vnc/passwd" ] || { echo "no VNC password yet" >&2; exit 1; }
 
   local changed=0
   put() { # put <path> <mode>: install stdin there if it differs
@@ -116,6 +128,8 @@ EOF
     systemctl enable agent-vnc-firewall.service agent-vnc.service agent-desktop.service >/dev/null 2>&1
     systemctl restart agent-vnc-firewall.service agent-vnc.service agent-desktop.service
     echo "VNC desktop on :$VNC_PORT (NetBird only)"
+  elif [ "$vnc_restart" = 1 ]; then
+    systemctl restart agent-vnc.service agent-desktop.service
   else
     systemctl start agent-vnc-firewall.service agent-vnc.service agent-desktop.service
   fi

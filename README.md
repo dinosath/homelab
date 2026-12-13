@@ -213,16 +213,21 @@ the agents reachable from the VPS only.
 The VMs in `agent_workstations` (`terraform/variables.tf`, default `agent-1`) get, from the
 runner on every reconcile (`bootstrap/agent-workstation.sh`): an XFCE desktop on VNC port
 **5901** that only accepts connections over NetBird (an nftables rule drops 5901 on every
-other interface), Claude Code and the OpenAI Codex CLI. `terraform/netbird/agent-access.tf`
-adds the group `agent-users` and a policy that lets it reach the agent VMs on TCP 22 and 5901.
+other interface), Claude Code, the OpenAI Codex CLI, and every key in `ssh_public_keys` in
+`debian`'s `authorized_keys` (also on VMs created before the key was added).
 
-1. NetBird dashboard: add your laptop (or other devices) to the `agent-users` group.
-2. SSH: `ssh debian@<agent-1 NetBird IP or name>`. Your key must be in `ssh_public_keys`
-   (cloud-init, so only for VMs created after it was added).
-3. VNC password (generated on the VM, 8 characters): `ssh debian@<agent-1> cat ~/.vnc/password`.
-   Then point any VNC viewer at `<agent-1>:5901`.
-4. Log in once on the VM, as `debian`: run `claude` and `codex` (in a VNC terminal, so the
-   browser sign-in opens there; or `codex login --device-auth` over SSH).
+`terraform/netbird/agent-access.tf` lets two groups reach the agent VMs on TCP 22 and 5901:
+`agent-users`, which holds every device of the NetBird users listed in
+`TF_VAR_agent_user_emails` (runner env, e.g. `'["you@example.com"]'`) and picks up a new device
+within 10 minutes, and `agent-users-manual`, for any other device you add in the dashboard.
+
+The VNC password is created by the runner in OpenBao: `secret/runner/agent-vnc`, key
+`password` (VNC uses its first 8 characters). Change it there to rotate it; the VMs follow on
+the next reconcile.
+
+Once, by hand: sign in to Claude Code and Codex on the VM as `debian` (`claude`, then
+`codex`; in a VNC terminal the browser sign-in opens there, or `codex login --device-auth`
+over SSH). Both are subscription logins tied to your accounts, so nothing here can do them.
 
 Claude Code updates itself; update Codex with `sudo npm install -g @openai/codex@latest`.
 

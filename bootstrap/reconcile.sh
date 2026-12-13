@@ -53,14 +53,35 @@ netbird_agents() {
     done
 }
 
-# VNC desktop (NetBird only), Claude Code and Codex on the VMs in agent_workstations. Runs
-# without a NetBird token too; VNC then has no way in until NetBird is up.
+# Writes one field of a runner-only secret (creates or replaces the secret). Token and value
+# travel on stdin, never in an argument list.
+openbao_put() {
+  local init=/etc/homelab/openbao-init.json
+  [ -r "$init" ] || return 1
+  { jq -r .root_token "$init"; printf '%s' "$3"; } | ssh "${CT_SSH[@]}" "root@$OPENBAO_IP" \
+    "read -r BAO_TOKEN; export BAO_TOKEN BAO_ADDR=https://127.0.0.1:8200 BAO_CACERT=/etc/openbao/tls/ca.crt
+     bao kv put -mount=secret $1 $2=- >/dev/null"
+}
+
+# VNC desktop (NetBird only), Claude Code and Codex on the VMs in agent_workstations; also
+# adds every key in ssh_public_keys to debian's authorized_keys. The VNC password lives in
+# OpenBao (secret/runner/agent-vnc, key `password`): created here once, change it there to
+# rotate. Runs without a NetBird token too; VNC then has no way in until NetBird is up.
 agent_workstations() {
-  local vms name ip
+  local vms keys pw name ip
   vms=$(tofu -chdir=terraform output -json agent_workstations 2>/dev/null) || return 0
+  [ "$(jq length <<<"$vms")" -gt 0 ] || return 0
+  keys=$(tofu -chdir=terraform output -json agent_ssh_keys 2>/dev/null | jq -r '.[]') || keys=""
+  pw=$(openbao_field runner/agent-vnc password)
+  if [ -z "$pw" ]; then
+    pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8)
+    openbao_put runner/agent-vnc password "$pw" || { log "can't store the VNC password in OpenBao; skipping workstations"; return 0; }
+    log "VNC password created in OpenBao: secret/runner/agent-vnc"
+  fi
   jq -r 'to_entries[] | "\(.key) \(.value)"' <<<"$vms" |
     while read -r name ip; do
-      ssh "${HOST_SSH[@]}" "debian@$ip" sudo bash -s <bootstrap/agent-workstation.sh \
+      { printf 'VNC_PASSWORD=%q\nSSH_KEYS=%q\n' "$pw" "$keys"; cat bootstrap/agent-workstation.sh; } |
+        ssh "${HOST_SSH[@]}" "debian@$ip" sudo bash -s \
         || log "workstation setup of $name ($ip) failed; will retry next run"
     done
 }
