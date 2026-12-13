@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypted off-site copy of the homelab's keys, state and OpenBao data
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/homelab
+EnvironmentFile=/etc/homelab/env
+Environment=HOME=/root
+Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/root/.local/bin/mise run backup
+TimeoutStartSec=1h

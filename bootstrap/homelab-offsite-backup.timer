@@ -1,0 +1,10 @@
+[Unit]
+Description=Off-site homelab backup, nightly after the 02:00 PBS job
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

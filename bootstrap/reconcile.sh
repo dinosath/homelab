@@ -111,14 +111,10 @@ main() {
     HOMELAB_NO_PULL=1 exec bootstrap/reconcile.sh
   fi
 
-  # Keep the installed systemd units equal to the repo's.
-  local unit synced=0
-  for unit in homelab-reconcile.service homelab-reconcile.timer; do
-    [ -e "/etc/systemd/system/$unit" ] || continue
-    cmp -s "bootstrap/$unit" "/etc/systemd/system/$unit" && continue
-    install -m 644 "bootstrap/$unit" "/etc/systemd/system/$unit"; synced=1
-  done
-  if [ "$synced" = 1 ]; then systemctl daemon-reload; log "systemd units updated"; fi
+  # The runner's own setup (packages, systemd units, timers): ansible/playbooks/runner.yml.
+  # Older runners' units hid Ansible from mise; the playbooks need it.
+  unset MISE_DISABLE_TOOLS
+  mise run runner-setup || log "runner setup failed (mise run runner-setup); continuing"
 
   cd terraform
   tofu init -input=false >/dev/null
@@ -185,6 +181,10 @@ main() {
     fi
   fi
   unset nb_token
+
+  # Sign in with Google for OpenBao and Proxmox, once secret/runner/google-oidc exists.
+  mise run google-login || log "Google login setup failed (mise run google-login); will retry next run"
+
   agent_workstations
 
   if ! kubectl get namespace argocd >/dev/null 2>&1; then

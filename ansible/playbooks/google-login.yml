@@ -1,0 +1,197 @@
+---
+# "Sign in with Google" for OpenBao and Proxmox, straight against Google (no login server of
+# our own). Runs on the GitOps runner: `mise run google-login`, and from every reconcile.
+#
+# Settings: OpenBao secret `secret/runner/google-oidc` (External Secrets can't read it):
+#   client_id      the Google OAuth client ID (...apps.googleusercontent.com)
+#   client_secret  its secret
+#   admin_emails   Google accounts that get full admin, comma- or space-separated
+# Without them the play ends and changes nothing.
+#
+#   OpenBao: auth method `oidc`, role `google` bound to admin_emails, policy `homelab-admin`
+#            (everything). Google accepts only redirect URIs on a public domain, so this works
+#            at https://vault.<node>.nb.<base_domain> (NetBird), not at the LAN IP.
+#   Proxmox: OpenID realm `google` (username = e-mail), a user <email>@google per address with
+#            the Administrator role on /.
+- name: Sign in with Google
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    marker: /etc/homelab/google-login.sha256
+    # Bump when what this play configures changes, so it is applied again.
+    config_version: 1
+
+  tasks:
+    - name: Runner context
+      ansible.builtin.include_tasks: tasks/runner-context.yml
+
+    - name: Settings
+      ansible.builtin.include_tasks: tasks/openbao-read.yml
+      vars:
+        bao_path: runner/google-oidc
+
+    - name: Stop here if Google login isn't set up
+      ansible.builtin.meta: end_play
+      when: not (bao_secret.client_id | default('') and bao_secret.client_secret | default('') and bao_secret.admin_emails | default(''))
+
+    - name: Pick the settings
+      ansible.builtin.set_fact:
+        client_id: "{{ bao_secret.client_id | trim }}"
+        client_secret: "{{ bao_secret.client_secret | trim }}"
+        admin_emails: "{{ bao_secret.admin_emails | regex_replace('[,\\s]+', ' ') | trim | split(' ') | unique | sort }}"
+        vault_domain: >-
+          {{ lookup('env', 'TF_VAR_vault_domain') or
+             'vault.' + lookup('env', 'TF_VAR_proxmox_node') + '.nb.' + lookup('env', 'TF_VAR_base_domain') }}
+      no_log: true
+
+    # Strict formats: these values end up on command lines on the host.
+    - name: Check the settings
+      ansible.builtin.assert:
+        that:
+          - client_id is match('^[0-9A-Za-z-]+\.apps\.googleusercontent\.com$')
+          - client_secret is match('^[0-9A-Za-z_-]+$')
+          - admin_emails | reject('match', '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+$') | list | length == 0
+          - lookup('env', 'TF_VAR_base_domain') | length > 0
+        fail_msg: >-
+          secret/runner/google-oidc: client_id must end in .apps.googleusercontent.com, client_secret
+          and admin_emails must look right, and TF_VAR_base_domain must be set in /etc/homelab/env
+        quiet: true
+      no_log: true
+
+    - name: Fingerprint the settings
+      ansible.builtin.set_fact:
+        wanted: "{{ [config_version, client_id, client_secret, admin_emails, vault_domain] | to_json | hash('sha256') }}"
+      no_log: true
+
+    - name: Read what was applied last
+      ansible.builtin.slurp:
+        src: "{{ marker }}"
+      register: applied
+      failed_when: false
+
+    - name: Stop here if nothing changed
+      ansible.builtin.meta: end_play
+      when: (applied.content | default('') | b64decode | trim) == wanted
+
+    # ── OpenBao (its HTTP API, through the host's port 8200) ──
+    - name: List OpenBao's auth methods
+      ansible.builtin.uri:
+        url: "{{ bao_addr }}/v1/sys/auth"
+        headers: { X-Vault-Token: "{{ bao_token }}" }
+        ca_path: "{{ bao_ca }}"
+      register: bao_auth
+      no_log: true
+
+    - name: Enable OIDC login in OpenBao
+      ansible.builtin.uri:
+        url: "{{ bao_addr }}/v1/sys/auth/oidc"
+        method: POST
+        headers: { X-Vault-Token: "{{ bao_token }}" }
+        ca_path: "{{ bao_ca }}"
+        body_format: json
+        body: { type: oidc }
+        status_code: [200, 204]
+      when: "'oidc/' not in bao_auth.json.data"
+      no_log: true
+
+    - name: Policy homelab-admin (everything)
+      ansible.builtin.uri:
+        url: "{{ bao_addr }}/v1/sys/policies/acl/homelab-admin"
+        method: PUT
+        headers: { X-Vault-Token: "{{ bao_token }}" }
+        ca_path: "{{ bao_ca }}"
+        body_format: json
+        body:
+          policy: |
+            path "*" {
+              capabilities = ["create", "read", "update", "patch", "delete", "list", "sudo"]
+            }
+        status_code: [200, 204]
+      no_log: true
+
+    - name: Point OpenBao's OIDC login at Google
+      ansible.builtin.uri:
+        url: "{{ bao_addr }}/v1/auth/oidc/config"
+        method: POST
+        headers: { X-Vault-Token: "{{ bao_token }}" }
+        ca_path: "{{ bao_ca }}"
+        body_format: json
+        body:
+          oidc_discovery_url: https://accounts.google.com
+          oidc_client_id: "{{ client_id }}"
+          oidc_client_secret: "{{ client_secret }}"
+          default_role: google
+        status_code: [200, 204]
+      no_log: true
+
+    - name: Role google (only the admin addresses)
+      ansible.builtin.uri:
+        url: "{{ bao_addr }}/v1/auth/oidc/role/google"
+        method: POST
+        headers: { X-Vault-Token: "{{ bao_token }}" }
+        ca_path: "{{ bao_ca }}"
+        body_format: json
+        body:
+          role_type: oidc
+          user_claim: email
+          oidc_scopes: [openid, email]
+          bound_claims: { email: "{{ admin_emails }}" }
+          allowed_redirect_uris:
+            - "https://{{ vault_domain }}/ui/vault/auth/oidc/oidc/callback"
+            - http://localhost:8250/oidc/callback
+          token_policies: [homelab-admin]
+          token_ttl: 8h
+          token_max_ttl: 24h
+        status_code: [200, 204]
+      no_log: true
+
+    # ── Proxmox (pveum on the host) ──
+    - name: List Proxmox realms
+      ansible.builtin.command: pveum realm list --output-format json
+      delegate_to: pve
+      register: realms
+      changed_when: false
+
+    # pveum takes the client key only as an argument: root on the host can see it for the
+    # instant the command runs. It is never logged.
+    - name: Add or update the Proxmox realm google
+      ansible.builtin.command:
+        argv: >-
+          {{ (['pveum', 'realm', 'modify', 'google'] if has_realm else
+              ['pveum', 'realm', 'add', 'google', '--type', 'openid', '--issuer-url', 'https://accounts.google.com',
+               '--username-claim', 'email', '--scopes', 'openid email', '--autocreate', '0',
+               '--comment', 'Sign in with Google (ansible/playbooks/google-login.yml)'])
+             + ['--client-id', client_id, '--client-key', client_secret] }}
+      vars:
+        has_realm: "{{ 'google' in (realms.stdout | from_json | map(attribute='realm') | list) }}"
+      delegate_to: pve
+      changed_when: true
+      no_log: true
+
+    - name: List Proxmox users
+      ansible.builtin.command: pveum user list --output-format json
+      delegate_to: pve
+      register: pve_users
+      changed_when: false
+
+    - name: Add a Proxmox user per address
+      ansible.builtin.command:
+        argv: [pveum, user, add, "{{ item }}@google", --comment, Google login]
+      loop: "{{ admin_emails }}"
+      when: (item + '@google') not in (pve_users.stdout | from_json | map(attribute='userid') | list)
+      delegate_to: pve
+      changed_when: true
+
+    - name: Make them Administrator
+      ansible.builtin.command:
+        argv: [pveum, acl, modify, /, --users, "{{ item }}@google", --roles, Administrator]
+      loop: "{{ admin_emails }}"
+      delegate_to: pve
+      changed_when: true
+
+    - name: Remember what was applied
+      ansible.builtin.copy:
+        content: "{{ wanted }}\n"
+        dest: "{{ marker }}"
+        mode: "0600"

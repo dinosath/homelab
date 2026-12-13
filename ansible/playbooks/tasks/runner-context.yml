@@ -1,0 +1,54 @@
+---
+# Included by the playbooks that run ON THE GITOPS RUNNER (CT 110). Sets:
+#   pve_host     the Proxmox host (from TF_VAR_proxmox_url in /etc/homelab/env)
+#   bao_addr     OpenBao API, through the host's port 8200
+#   bao_ca       its private CA
+#   bao_token    the root token (never logged)
+# and adds the hosts `pve` (Proxmox host) and `openbao` (CT 111, reached through the host).
+- name: Read the runner's settings
+  ansible.builtin.set_fact:
+    pve_host: "{{ lookup('env', 'TF_VAR_proxmox_url') | regex_replace('^[a-z]+://', '') | regex_replace('[:/].*$', '') }}"
+    openbao_ip: "{{ lookup('env', 'HOMELAB_OPENBAO_IP') | default('10.10.10.2', true) }}"
+    runner_key: /root/.ssh/id_ed25519_homelab
+    bao_ca: /etc/homelab/openbao-tls/ca.crt
+
+- name: Check the runner's settings
+  ansible.builtin.assert:
+    that: pve_host | length > 0
+    fail_msg: TF_VAR_proxmox_url is not set; run this on the runner (mise loads /etc/homelab/env as .env)
+    quiet: true
+
+- name: Address OpenBao through the host
+  ansible.builtin.set_fact:
+    bao_addr: "https://{{ pve_host }}:8200"
+
+- name: Check for the OpenBao init file
+  ansible.builtin.stat:
+    path: /etc/homelab/openbao-init.json
+  register: bao_init_file
+
+- name: Read the OpenBao root token
+  ansible.builtin.set_fact:
+    bao_token: "{{ (lookup('ansible.builtin.file', '/etc/homelab/openbao-init.json') | from_json).root_token }}"
+  when: bao_init_file.stat.exists
+  no_log: true
+
+- name: Add the Proxmox host
+  ansible.builtin.add_host:
+    name: pve
+    ansible_host: "{{ pve_host }}"
+    ansible_user: root
+    ansible_ssh_private_key_file: "{{ runner_key }}"
+    ansible_python_interpreter: /usr/bin/python3
+  changed_when: false
+
+- name: Add the OpenBao LXC (private bridge, through the host)
+  ansible.builtin.add_host:
+    name: openbao
+    ansible_host: "{{ openbao_ip }}"
+    ansible_user: root
+    ansible_ssh_private_key_file: "{{ runner_key }}"
+    ansible_ssh_common_args: >-
+      -o ProxyCommand="ssh -i {{ runner_key }} -o StrictHostKeyChecking=accept-new -o BatchMode=yes -W %h:%p root@{{ pve_host }}"
+    ansible_python_interpreter: /usr/bin/python3
+  changed_when: false
