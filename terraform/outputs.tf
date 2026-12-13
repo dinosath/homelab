@@ -11,7 +11,7 @@ output "agent_ssh_keys" {
 }
 
 output "agent_workstations" {
-  value = { for i, ip in var.agent_ips : "agent-${i + 1}" => ip if contains(var.agent_workstations, "agent-${i + 1}") }
+  value = { for i, ip in var.agent_ips : "agent-${i + 1}" => ip if var.agent_workstations == null || contains(var.agent_workstations == null ? [] : var.agent_workstations, "agent-${i + 1}") }
 }
 
 output "kubeconfig" {

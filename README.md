@@ -208,13 +208,16 @@ address, the `PAPERCLIP_HOME_LAB_HOST` secret in cloud-iac. NetBird's default `A
 lets every peer reach every other one; disable or narrow it in the dashboard if you want
 the agents reachable from the VPS only.
 
-#### Your own access to agent-1: SSH, VNC desktop, Claude Code, Codex
+#### Your own access to the agent VMs: SSH, KDE desktop, Claude Code, Codex, OpenCode
 
-The VMs in `agent_workstations` (`terraform/variables.tf`, default `agent-1`) get, from the
-runner on every reconcile (`bootstrap/agent-workstation.sh`): an XFCE desktop on VNC port
+Every agent VM (narrow it with `agent_workstations` in `terraform/variables.tf`) gets, from the
+runner on every reconcile (`bootstrap/agent-workstation.sh`): a KDE Plasma desktop on VNC port
 **5901** that only accepts connections over NetBird (an nftables rule drops 5901 on every
-other interface), Claude Code, the OpenAI Codex CLI, and every key in `ssh_public_keys` in
-`debian`'s `authorized_keys` (also on VMs created before the key was added).
+other interface), the NetBird client, Claude Code, the OpenAI Codex CLI, OpenCode, common
+agent dependencies (git, gh, build-essential, Python with pip/venv/pipx, Node/npm, ripgrep,
+fd, jq, Docker with compose, Firefox), and every key in `ssh_public_keys` in `debian`'s
+`authorized_keys` (also on VMs created before the key was added). The first run on a VM
+installs Plasma and takes several minutes.
 
 `terraform/netbird/agent-access.tf` lets two groups reach the agent VMs on TCP 22 and 5901:
 `agent-users`, which holds every device of the listed NetBird users and picks up a new device
@@ -240,7 +243,9 @@ result to another machine. Put the results in OpenBao, secret `runner/agent-ai`:
   token, so a copy also used on your computer can sign one of them out; if that happens, run
   `codex login --device-auth` on the VM once instead (prints a code to enter in any browser).
 
-Claude Code updates itself; update Codex with `sudo npm install -g @openai/codex@latest`.
+OpenCode signs in with `opencode auth login` on the VM (it can reuse a Claude or ChatGPT
+account). Claude Code updates itself; update the others with
+`sudo npm install -g @openai/codex@latest opencode-ai@latest`.
 
 ### Back up
 
