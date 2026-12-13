@@ -5,7 +5,9 @@
 #     NetBird interface (wt0) only: an nftables rule drops 5901 on every other interface
 #   - Claude Code (native installer, keeps itself up to date) and the OpenAI Codex CLI (npm)
 #   - every key in SSH_KEYS added to debian's authorized_keys (never removes one)
-# reconcile.sh prepends VNC_PASSWORD=... and SSH_KEYS=... (from OpenBao and ssh_public_keys).
+#   - optional sign-ins from OpenBao: CLAUDE_OAUTH_TOKEN (a `claude setup-token` token) and
+#     CODEX_AUTH_JSON (a ~/.codex/auth.json made by `codex login` on another machine)
+# reconcile.sh prepends VNC_PASSWORD, SSH_KEYS, CLAUDE_OAUTH_TOKEN and CODEX_AUTH_JSON.
 # The VNC password is also kept in ~debian/.vnc/password (0600) so it can be compared.
 set -euo pipefail
 
@@ -138,6 +140,34 @@ EOF
   if [ ! -x "$home/.local/bin/claude" ]; then
     runuser -u "$user" -- env HOME="$home" bash -c 'cd && curl -fsSL https://claude.ai/install.sh | bash' >/dev/null
     echo "installed Claude Code"
+  fi
+
+  # Claude Code sign-in: the long-lived token goes in ~/.agent-env (0600), sourced at the top
+  # of ~/.bashrc so it also applies to non-interactive SSH commands. Removed from OpenBao:
+  # removed here.
+  local envf="$home/.agent-env"
+  if [ -n "${CLAUDE_OAUTH_TOKEN:-}" ]; then
+    local want; want=$(printf 'export CLAUDE_CODE_OAUTH_TOKEN=%q' "$CLAUDE_OAUTH_TOKEN")
+    if [ "$(cat "$envf" 2>/dev/null)" != "$want" ]; then
+      (umask 077; printf '%s\n' "$want" >"$envf"); chown "$user:$user" "$envf"
+      echo "Claude Code token set"
+    fi
+  elif [ -e "$envf" ]; then
+    rm -f "$envf"; echo "Claude Code token removed"
+  fi
+  local hook='[ -r ~/.agent-env ] && . ~/.agent-env  # homelab agent-workstation'
+  if ! grep -qxF -- "$hook" "$home/.bashrc" 2>/dev/null; then
+    { printf '%s\n' "$hook"; cat "$home/.bashrc" 2>/dev/null || true; } >"$home/.bashrc.new"
+    mv "$home/.bashrc.new" "$home/.bashrc"; chown "$user:$user" "$home/.bashrc"
+  fi
+
+  # Codex sign-in: seed ~/.codex/auth.json once. Codex refreshes it in place afterwards, so an
+  # existing file is never overwritten (delete it on the VM to re-seed from OpenBao).
+  if [ -n "${CODEX_AUTH_JSON:-}" ] && [ ! -s "$home/.codex/auth.json" ]; then
+    install -d -m 700 -o "$user" -g "$user" "$home/.codex"
+    (umask 077; printf '%s\n' "$CODEX_AUTH_JSON" >"$home/.codex/auth.json")
+    chown "$user:$user" "$home/.codex/auth.json"
+    echo "Codex auth.json seeded"
   fi
 
   # OpenAI Codex CLI, system-wide. Update by hand: sudo npm install -g @openai/codex@latest

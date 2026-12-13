@@ -72,6 +72,11 @@ agent_workstations() {
   vms=$(tofu -chdir=terraform output -json agent_workstations 2>/dev/null) || return 0
   [ "$(jq length <<<"$vms")" -gt 0 ] || return 0
   keys=$(tofu -chdir=terraform output -json agent_ssh_keys 2>/dev/null | jq -r '.[]') || keys=""
+  # Optional sign-ins, put in OpenBao by the owner (README): secret/runner/agent-ai keys
+  # claude_oauth_token (from `claude setup-token`) and codex_auth_json (~/.codex/auth.json).
+  local claude_token codex_auth
+  claude_token=$(openbao_field runner/agent-ai claude_oauth_token)
+  codex_auth=$(openbao_field runner/agent-ai codex_auth_json)
   pw=$(openbao_field runner/agent-vnc password)
   if [ -z "$pw" ]; then
     pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8)
@@ -80,7 +85,8 @@ agent_workstations() {
   fi
   jq -r 'to_entries[] | "\(.key) \(.value)"' <<<"$vms" |
     while read -r name ip; do
-      { printf 'VNC_PASSWORD=%q\nSSH_KEYS=%q\n' "$pw" "$keys"; cat bootstrap/agent-workstation.sh; } |
+      { printf 'VNC_PASSWORD=%q\nSSH_KEYS=%q\nCLAUDE_OAUTH_TOKEN=%q\nCODEX_AUTH_JSON=%q\n' \
+          "$pw" "$keys" "$claude_token" "$codex_auth"; cat bootstrap/agent-workstation.sh; } |
         ssh "${HOST_SSH[@]}" "debian@$ip" sudo bash -s \
         || log "workstation setup of $name ($ip) failed; will retry next run"
     done
@@ -162,6 +168,13 @@ main() {
   # NetBird access to OpenBao (terraform/netbird). The only input is a NetBird API token,
   # stored in OpenBao as secret/runner/netbird, key `token` (enter it in the OpenBao UI).
   nb_token="${TF_VAR_netbird_token:-$(openbao_field runner/netbird token)}"
+  # Who may SSH/VNC to the agent VMs: key `agent_user_emails` of the same secret,
+  # comma-separated (terraform/netbird/agent-access.tf). .env wins if it sets it.
+  if [ -z "${TF_VAR_agent_user_emails:-}" ]; then
+    TF_VAR_agent_user_emails=$(openbao_field runner/netbird agent_user_emails |
+      jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))')
+    export TF_VAR_agent_user_emails="${TF_VAR_agent_user_emails:-[]}"
+  fi
   if [ -n "$nb_token" ] && [ -z "${TF_VAR_base_domain:-}" ]; then
     log "NetBird token present but TF_VAR_base_domain is not set in .env: skipping NetBird"
   elif [ -n "$nb_token" ]; then

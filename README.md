@@ -217,17 +217,28 @@ other interface), Claude Code, the OpenAI Codex CLI, and every key in `ssh_publi
 `debian`'s `authorized_keys` (also on VMs created before the key was added).
 
 `terraform/netbird/agent-access.tf` lets two groups reach the agent VMs on TCP 22 and 5901:
-`agent-users`, which holds every device of the NetBird users listed in
-`TF_VAR_agent_user_emails` (runner env, e.g. `'["you@example.com"]'`) and picks up a new device
+`agent-users`, which holds every device of the listed NetBird users and picks up a new device
 within 10 minutes, and `agent-users-manual`, for any other device you add in the dashboard.
+List the users in OpenBao: secret `runner/netbird` (the one holding `token`), key
+`agent_user_emails`, comma-separated NetBird login emails.
 
 The VNC password is created by the runner in OpenBao: `secret/runner/agent-vnc`, key
 `password` (VNC uses its first 8 characters). Change it there to rotate it; the VMs follow on
 the next reconcile.
 
-Once, by hand: sign in to Claude Code and Codex on the VM as `debian` (`claude`, then
-`codex`; in a VNC terminal the browser sign-in opens there, or `codex login --device-auth`
-over SSH). Both are subscription logins tied to your accounts, so nothing here can do them.
+**Claude Code and Codex sign-in.** The Google sign-in itself happens in a browser and can't be
+scripted, but each tool supports signing in once on your own computer and handing the
+result to another machine. Put the results in OpenBao, secret `runner/agent-ai`:
+
+- `claude_oauth_token`: run `claude setup-token` on your computer (browser, Google SSO),
+  paste the token it prints. It is valid for a year; the VMs get it as
+  `CLAUDE_CODE_OAUTH_TOKEN` (in `~/.agent-env`, sourced by `~/.bashrc`). Replace it to
+  rotate; delete the key to sign the VMs out.
+- `codex_auth_json`: run `codex login` on your computer (browser, Google SSO), paste the
+  contents of `~/.codex/auth.json`. The runner writes it to the VM only if the VM has no
+  `~/.codex/auth.json` yet, since Codex refreshes that file itself. Codex rotates its refresh
+  token, so a copy also used on your computer can sign one of them out; if that happens, run
+  `codex login --device-auth` on the VM once instead (prints a code to enter in any browser).
 
 Claude Code updates itself; update Codex with `sudo npm install -g @openai/codex@latest`.
 

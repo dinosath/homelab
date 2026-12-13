@@ -1,6 +1,7 @@
 # Your own devices reach the agent VMs over NetBird: SSH (22) and the VNC desktop on the
 # agent_workstations (5901, see bootstrap/agent-workstation.sh). Two ways in:
-#   - agent-users: every device of the NetBird users in agent_user_emails, kept in sync on
+#   - agent-users: every device of the NetBird users in agent_user_emails (OpenBao
+#     runner/netbird, key agent_user_emails), kept in sync on
 #     each reconcile (a new laptop joins within 10 minutes of its first login).
 #   - agent-users-manual: add any other device by hand in the dashboard; left alone here.
 
